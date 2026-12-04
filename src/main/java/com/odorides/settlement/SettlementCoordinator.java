@@ -29,6 +29,8 @@ public final class SettlementCoordinator {
     // Once we've cancelled, how long we give files that are mid-read to finish up.
     private static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
 
+    private static final System.Logger LOG = System.getLogger(SettlementCoordinator.class.getName());
+
     private final Duration timeout;
 
     /** @param timeout if the whole settlement takes longer than this, we give up and report nothing */
@@ -93,7 +95,7 @@ public final class SettlementCoordinator {
         pool.shutdownNow(); // stops queued files and interrupts running ones, but doesn't wait for them
         try {
             if (!pool.awaitTermination(SHUTDOWN_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
-                System.err.println("warning: some trip files were still being read "
+                LOG.log(System.Logger.Level.WARNING, "some trip files were still being read "
                         + SHUTDOWN_GRACE.toSeconds() + " s after the settlement was stopped");
             }
         } catch (InterruptedException e) {

@@ -4,22 +4,21 @@ import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
-import java.util.TreeMap;
 
 /**
- * Makes a day of sample trip logs, plus the answers the stress test checks against:
- * EXPECTED.txt holds the day's totals, and EXPECTED_BY_DRIVER.txt holds what each driver should get.
+ * Makes a day of sample trip logs, plus the right answers the stress test checks against.
  *
  * <p>The random seed is fixed, so it makes exactly the same data every time.
  */
 public final class DataGenerator {
 
     private static final long SEED = 42;
-    private static final int FILES = 150;
+    public static final int FILES = 150;
     private static final int TRIPS_PER_FILE = 60;
     private static final int DRIVERS = 12;
     private static final int MIN_FARE = 1500;
@@ -35,14 +34,11 @@ public final class DataGenerator {
     private static final int POOL_DRIVER_SHARE_PERCENT = 70;
     private static final int WHOLE_PERCENT = 100;
 
-    static final String EXPECTED_FILE = "EXPECTED.txt";
-    static final String EXPECTED_BY_DRIVER_FILE = "EXPECTED_BY_DRIVER.txt";
-
     private DataGenerator() {
     }
 
-    /** Replaces any trip logs in the folder with a fresh sample day. */
-    public static void generate(Path folder) throws IOException {
+    /** Replaces any trip logs in the folder with a fresh sample day, and saves the right answers next to them. */
+    public static ExpectedAnswers generate(Path folder) throws IOException {
         Files.createDirectories(folder);
         
         try (DirectoryStream<Path> old = Files.newDirectoryStream(folder, "*.log")) {
@@ -54,7 +50,7 @@ public final class DataGenerator {
         long expectedEarnings = 0;
         long expectedPoolFares = 0;
         Set<String> expectedNotes = new HashSet<>();
-        Map<String, Long> expectedByDriver = new TreeMap<>(); // sorted, so the file reads in driver order
+        Map<String, Long> expectedByDriver = new HashMap<>();
         for (int file = 0; file < FILES; file++) {
            
              StringBuilder log = new StringBuilder();
@@ -87,13 +83,9 @@ public final class DataGenerator {
             Files.writeString(folder.resolve(String.format("trips_%03d_h%02d.log", file + 1, hour)), log.toString());
         }
         
-        Files.writeString(folder.resolve(EXPECTED_FILE),
-                expectedEarnings + "," + expectedPoolFares + "," + expectedNotes.size() + "\n");
-        StringBuilder byDriver = new StringBuilder();
-        expectedByDriver.forEach((driver, amount) -> byDriver.append(driver).append(',').append(amount).append('\n'));
-        Files.writeString(folder.resolve(EXPECTED_BY_DRIVER_FILE), byDriver.toString());
-        
-        System.out.println("Generated " + FILES + " files. Expected: grand total " + expectedEarnings
-                + ", pool fares " + expectedPoolFares + ", " + expectedNotes.size() + " pool settlement notes.");
+        ExpectedAnswers answers = new ExpectedAnswers(expectedEarnings, expectedPoolFares,
+                expectedNotes.size(), expectedByDriver);
+        answers.saveTo(folder);
+        return answers;
     }
 }
