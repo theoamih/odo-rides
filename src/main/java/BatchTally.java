@@ -4,16 +4,11 @@ import com.odorides.settlement.SettlementException;
 import com.odorides.tools.DataGenerator;
 import com.odorides.tools.ExpectedAnswers;
 import com.odorides.tools.StressHarness;
-import com.odorides.tools.StressHarness.BadRun;
-import com.odorides.tools.StressHarness.Crashed;
-import com.odorides.tools.StressHarness.WrongDriver;
-import com.odorides.tools.StressHarness.WrongNumbers;
+import com.odorides.tools.StressResult;
 
 import java.nio.file.Path;
 import java.time.Duration;
-import java.util.List;
 import java.util.TreeMap;
-import java.util.stream.Collectors;
 
 // Odo Rides: daily driver settlement.
 // This is the command line, and the only place that prints anything:
@@ -79,36 +74,12 @@ public class BatchTally {
     }
 
     // The lines match the original harness, so before-and-after evidence lines up.
-    private static void printStressResult(StressHarness.Result result) {
-        result.badRuns().stream()
-                .limit(BAD_RUNS_SHOWN)
-                .forEach(bad -> System.out.println(describe(bad, result.expected())));
-
+    private static void printStressResult(StressResult result) {
+        result.problems().stream().limit(BAD_RUNS_SHOWN).forEach(System.out::println);
         System.out.println("--- " + result.runs() + " runs on " + result.threads() + " threads: "
                 + result.wrong() + " wrong, " + result.crashed() + " with a crashed worker, "
                 + result.correct() + " correct");
-        System.out.println("--- runs where a driver's own total was wrong: " + result.withWrongDriver());
+        System.out.println("--- runs where a driver's own total was wrong: " + result.wrongDriver());
         System.out.println("--- log readers opened: " + result.readersOpened() + ", closed: " + result.readersClosed());
-    }
-
-    private static String describe(BadRun bad, ExpectedAnswers expected) {
-        return switch (bad) {
-            case Crashed crashed -> "run " + crashed.run() + ": settlement failed, a worker thread crashed: "
-                    + crashed.reason();
-            case WrongNumbers wrong -> "run " + wrong.run()
-                    + ": grand " + wrong.earnings() + " (expected " + expected.earnings()
-                    + "), pool fares " + wrong.poolFares() + " (expected " + expected.poolFares()
-                    + "), pool settlement notes " + wrong.poolNotes() + " (expected " + expected.poolNotes() + ")"
-                    + describeDrivers(wrong.wrongDrivers());
-        };
-    }
-
-    private static String describeDrivers(List<WrongDriver> drivers) {
-        if (drivers.isEmpty()) {
-            return "";
-        }
-        return ", wrong drivers: " + drivers.stream()
-                .map(d -> d.driver() + " got " + d.got() + " (expected " + d.expected() + ")")
-                .collect(Collectors.joining(", "));
     }
 }

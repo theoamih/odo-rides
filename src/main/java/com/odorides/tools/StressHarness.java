@@ -19,86 +19,62 @@ import java.util.TreeSet;
  */
 public final class StressHarness {
 
-    /** A run that didn't give the right answer. */
-    public sealed interface BadRun permits Crashed, WrongNumbers {
-        int run();
-    }
-
-    /** The settlement failed, so there was no result at all. */
-    public record Crashed(int run, String reason) implements BadRun {
-    }
-
-    /** The settlement finished, but something didn't match. Drivers who were right aren't listed. */
-    public record WrongNumbers(int run, long earnings, long poolFares, int poolNotes,
-                               List<WrongDriver> wrongDrivers) implements BadRun {
-    }
-
-    public record WrongDriver(String driver, long got, long expected) {
-    }
-
-    /** Everything one stress test found. */
-    public record Result(int runs, int threads, ExpectedAnswers expected, List<BadRun> badRuns,
-                         int readersOpened, int readersClosed) {
-
-        public int wrong() {
-            return badRuns.size();
-        }
-
-        public int correct() {
-            return runs - wrong();
-        }
-
-        public long crashed() {
-            return badRuns.stream().filter(bad -> bad instanceof Crashed).count();
-        }
-
-        public long withWrongDriver() {
-            return badRuns.stream()
-                    .filter(bad -> bad instanceof WrongNumbers wrong && !wrong.wrongDrivers().isEmpty())
-                    .count();
-        }
-    }
-
     private StressHarness() {
     }
 
-    public static Result run(Path folder, int runs, int threads, SettlementCoordinator coordinator)
+    public static StressResult run(Path folder, int runs, int threads, SettlementCoordinator coordinator)
             throws IOException, InterruptedException {
         ExpectedAnswers expected = ExpectedAnswers.loadFrom(folder);
         TripLogs.resetReaderCounts();
 
-        List<BadRun> badRuns = new ArrayList<>();
+        List<String> problems = new ArrayList<>();
+        int crashed = 0;
+        int wrongDriver = 0;
+
         for (int run = 0; run < runs; run++) {
+            Settlement day;
             try {
-                Settlement day = coordinator.settle(folder, threads);
-                List<WrongDriver> wrongDrivers = wrongDrivers(day.earningsByDriver(), expected.earningsByDriver());
-                boolean right = day.totalEarnings() == expected.earnings()
-                        && day.poolFares() == expected.poolFares()
-                        && day.poolNotes().size() == expected.poolNotes()
-                        && wrongDrivers.isEmpty();
-                if (!right) {
-                    badRuns.add(new WrongNumbers(run, day.totalEarnings(), day.poolFares(),
-                            day.poolNotes().size(), wrongDrivers));
-                }
+                day = coordinator.settle(folder, threads);
             } catch (SettlementException e) {
-                badRuns.add(new Crashed(run, e.getMessage()));
+                crashed++;
+                problems.add("run " + run + ": settlement failed, a worker thread crashed: " + e.getMessage());
+                continue;
+            }
+
+            List<String> wrongDrivers = wrongDrivers(day.earningsByDriver(), expected.earningsByDriver());
+            if (!wrongDrivers.isEmpty()) {
+                wrongDriver++;
+            }
+
+            boolean right = day.totalEarnings() == expected.earnings()
+                    && day.poolFares() == expected.poolFares()
+                    && day.poolNotes().size() == expected.poolNotes()
+                    && wrongDrivers.isEmpty();
+            if (!right) {
+                problems.add("run " + run
+                        + ": grand " + day.totalEarnings() + " (expected " + expected.earnings()
+                        + "), pool fares " + day.poolFares() + " (expected " + expected.poolFares()
+                        + "), pool settlement notes " + day.poolNotes().size() + " (expected " + expected.poolNotes() + ")"
+                        + (wrongDrivers.isEmpty() ? "" : ", wrong drivers: " + String.join(", ", wrongDrivers)));
             }
         }
 
-        return new Result(runs, threads, expected, badRuns, TripLogs.readersOpened(), TripLogs.readersClosed());
+        return new StressResult(runs, threads, crashed, wrongDriver, problems,
+                TripLogs.readersOpened(), TripLogs.readersClosed());
     }
 
+    // "DRIVER_03 got 2675931 (expected 2679341)" for each driver who is off.
     // A driver missing from either side counts as having 0.
-    private static List<WrongDriver> wrongDrivers(Map<String, Long> actual, Map<String, Long> expected) {
+    private static List<String> wrongDrivers(Map<String, Long> actual, Map<String, Long> expected) {
         Set<String> everyone = new TreeSet<>(expected.keySet());
         everyone.addAll(actual.keySet());
 
-        List<WrongDriver> wrong = new ArrayList<>();
+        List<String> wrong = new ArrayList<>();
         for (String driver : everyone) {
             long got = actual.getOrDefault(driver, 0L);
             long want = expected.getOrDefault(driver, 0L);
             if (got != want) {
-                wrong.add(new WrongDriver(driver, got, want));
+                wrong.add(driver + " got " + got + " (expected " + want + ")");
             }
         }
         return wrong;
