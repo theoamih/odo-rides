@@ -1,5 +1,6 @@
 import com.odorides.trip.Trip;
 import com.odorides.trip.TripType;
+import com.odorides.triplog.TripLogs;
 
 import java.io.*;
 import java.nio.file.*;
@@ -32,10 +33,6 @@ public class BatchTally {
     final AtomicLong poolFares = new AtomicLong();        // pool fares collected, for the pool report
     final Set<String> warnings = ConcurrentHashMap.newKeySet();     // one settlement note per pool trip
 
-    // Counts every log reader opened and closed. The stress mode reports them.
-    static final AtomicInteger READERS_OPENED = new AtomicInteger();
-    static final AtomicInteger READERS_CLOSED = new AtomicInteger();
-
     public static void main(String[] args) throws Exception {
         String cmd = args.length > 0 ? args[0] : "run";
         switch (cmd) {
@@ -59,41 +56,24 @@ public class BatchTally {
         SettlementException(String message, Throwable cause) { super(message, cause); }
     }
 
-    // Reads one log file and adds its trips to the shared tallies.
+    // Adds one log file's trips to the shared tallies.
     // If anything in the file is wrong, we stop the whole settlement instead of skipping it.
     void processFile(Path f) throws SettlementException {
-        try (BufferedReader r = openLog(f)) {
-            String line;
-            int lineNumber = 0;
-            while ((line = r.readLine()) != null) {
-                lineNumber++;
-                String[] p = line.split(",", -1);
-                if (p.length != 4) {
-                    throw new SettlementException(f + " line " + lineNumber + ": expected 4 fields but found " + p.length);
-                }
-                long fare;
-                try {
-                    fare = Long.parseLong(p[3]);
-                } catch (NumberFormatException e) {
-                    throw new SettlementException(f + " line " + lineNumber + ": fare is not a whole number: " + p[3], e);
-                }
-                TripType type;
-                try {
-                    type = TripType.valueOf(p[2]);
-                } catch (IllegalArgumentException e) {
-                    // Don't skip a type we don't know: that's how totals go quietly wrong.
-                    throw new SettlementException(f + " line " + lineNumber + ": unknown trip type: " + p[2], e);
-                }
-                Trip trip = new Trip(p[0], p[1], type, fare);
-                totals.merge(trip.driverId(), driverShare(trip), Long::sum); // merge does the read, add and write in one go, so no other thread can sneak in between
-                if (type == TripType.POOL) {
-                    poolFares.addAndGet(fare); // one atomic add, so two threads can't overwrite each other's fares
-                    addWarning("Pool trip " + trip.tripId() + " for " + trip.driverId() + ": fare " + fare
-                            + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
-                }
-            }
+        List<Trip> trips;
+        try {
+            trips = TripLogs.read(f);
+        } catch (TripLogs.MalformedLineException e) {
+            throw new SettlementException(e.getMessage(), e);
         } catch (IOException e) {
             throw new SettlementException("could not read " + f + ": " + e.getMessage(), e);
+        }
+        for (Trip trip : trips) {
+            totals.merge(trip.driverId(), driverShare(trip), Long::sum); // merge does the read, add and write in one go, so no other thread can sneak in between
+            if (trip.type() == TripType.POOL) {
+                poolFares.addAndGet(trip.farePesewas()); // one atomic add, so two threads can't overwrite each other's fares
+                addWarning("Pool trip " + trip.tripId() + " for " + trip.driverId() + ": fare " + trip.farePesewas()
+                        + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
+            }
         }
     }
 
@@ -121,7 +101,7 @@ public class BatchTally {
         totals.clear(); poolFares.set(0); warnings.clear();
         List<Path> files;
         try {
-            files = listData();
+            files = TripLogs.list(DATA);
         } catch (IOException e) {
             throw new SettlementException("could not list the trip logs in " + DATA + ": " + e.getMessage(), e);
         }
@@ -171,25 +151,6 @@ public class BatchTally {
         System.out.println("Total paid to drivers: " + grand);
     }
 
-    static BufferedReader openLog(Path f) throws IOException {
-        READERS_OPENED.incrementAndGet();
-        return new BufferedReader(new FileReader(f.toFile())) {
-            @Override public void close() throws IOException {
-                READERS_CLOSED.incrementAndGet();
-                super.close();
-            }
-        };
-    }
-
-    static List<Path> listData() throws IOException {
-        List<Path> out = new ArrayList<>();
-        try (DirectoryStream<Path> ds = Files.newDirectoryStream(DATA, "*.log")) {
-            for (Path p : ds) out.add(p);
-        }
-        out.sort(Comparator.naturalOrder());
-        return out;
-    }
-
     // ---------------------------------------------------------------- generate
     static void generate() throws IOException {
         Files.createDirectories(DATA);
@@ -231,8 +192,7 @@ public class BatchTally {
         int expWarnings = Integer.parseInt(e[2]);
         AtomicInteger crashedWorkers = new AtomicInteger();
         Thread.setDefaultUncaughtExceptionHandler((t, ex) -> crashedWorkers.incrementAndGet());
-        READERS_OPENED.set(0);
-        READERS_CLOSED.set(0);
+        TripLogs.resetReaderCounts();
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
             int before = crashedWorkers.get();
@@ -261,6 +221,6 @@ public class BatchTally {
         }
         System.out.println("--- " + runs + " runs on " + threads + " threads: " + wrong + " wrong, "
                 + crashedRuns + " with a crashed worker, " + (runs - wrong) + " correct");
-        System.out.println("--- log readers opened: " + READERS_OPENED.get() + ", closed: " + READERS_CLOSED.get());
+        System.out.println("--- log readers opened: " + TripLogs.readersOpened() + ", closed: " + TripLogs.readersClosed());
     }
 }
