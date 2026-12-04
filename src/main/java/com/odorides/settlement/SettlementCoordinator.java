@@ -7,6 +7,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,42 +36,57 @@ public final class SettlementCoordinator {
 
     /** @param timeout if the whole settlement takes longer than this, we give up and report nothing */
     public SettlementCoordinator(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isZero() || timeout.isNegative()) {
+            throw new IllegalArgumentException("the time limit must be more than zero, not " + timeout.toMillis() + " ms");
+        }
         this.timeout = timeout;
     }
 
     /**
      * Settles every trip log in the folder.
      *
-     * @throws SettlementException if any file can't be read or has a bad line, or time runs out;
-     *         nothing partial is ever returned
+     * @throws SettlementException if there are no logs, any file can't be read or has a bad line,
+     *         or time runs out; nothing partial is ever returned
      */
     public Settlement settle(Path folder, int threads) throws SettlementException, InterruptedException {
+        // The clock starts now, so finding the files and handing them out count against the limit too.
+        long deadline = System.nanoTime() + timeout.toNanos();
+
         List<Path> files;
         try {
             files = TripLogs.list(folder);
         } catch (IOException e) {
             throw new SettlementException("could not list the trip logs in " + folder + ": " + e.getMessage(), e);
         }
+        if (files.isEmpty()) {
+            // A missing day of logs must not look like a day where nobody drove.
+            throw new SettlementException("no trip logs found in " + folder);
+        }
 
         ExecutorService pool = Executors.newFixedThreadPool(threads);
+
         try {
             // Hand out every file first so they all run in parallel, then go back and collect each one.
             List<Future<Settlement>> results = new ArrayList<>();
             for (Path file : files) {
                 results.add(pool.submit(() -> settleFile(file)));
             }
-            long deadline = System.nanoTime() + timeout.toNanos();
-            Settlement total = Settlement.EMPTY;
+
+            List<Settlement> perFile = new ArrayList<>();
             for (Future<Settlement> result : results) {
                 // Wait for this file, but never past the deadline. If the file failed, this throws.
-                total = total.plus(result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS));
+                perFile.add(result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS));
             }
-            return total;
+            return Settlement.combine(perFile);
         } catch (ExecutionException e) {
             if (e.getCause() instanceof SettlementException failure) {
                 throw failure;
             }
-            throw new SettlementException("a worker failed unexpectedly: " + e.getCause(), e.getCause());
+            // Only an Error (such as running out of memory) gets here; settleFile wraps everything else.
+            throw new WorkerCrashedException("a worker failed unexpectedly: " + e.getCause(), e.getCause());
+        } catch (ArithmeticException e) {
+            throw new SettlementException("the day's totals are too big to add up safely", e);
         } catch (TimeoutException e) {
             throw new SettlementException("settlement did not finish within the time limit ("
                     + timeout.toMillis() + " ms)", e);
@@ -86,6 +102,11 @@ public final class SettlementCoordinator {
             throw new SettlementException(e.getMessage(), e);
         } catch (IOException e) {
             throw new SettlementException("could not read " + file + ": " + e.getMessage(), e);
+        } catch (ArithmeticException e) {
+            throw new SettlementException(file + ": the amounts are too big to add up safely", e);
+        } catch (RuntimeException e) {
+            // Anything else is a bug on our side. Say which file it happened on.
+            throw new WorkerCrashedException("a worker crashed while settling " + file + ": " + e, e);
         }
     }
 

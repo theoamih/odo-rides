@@ -97,19 +97,33 @@ public final class TripLogs {
             // Don't skip a type we don't know: that's how totals go quietly wrong.
             throw new MalformedLineException(file, lineNumber, "unknown trip type: " + fields[TYPE], e);
         }
-        return new Trip(fields[DRIVER_ID], fields[TRIP_ID], type, fare);
+        try {
+            return new Trip(fields[DRIVER_ID], fields[TRIP_ID], type, fare);
+        } catch (IllegalArgumentException e) {
+            // A blank id or a negative fare. Trip says which.
+            throw new MalformedLineException(file, lineNumber, e.getMessage(), e);
+        }
     }
 
     // Opens a log and counts it, and counts it again when it's closed.
+    // Each count only goes up once the open or close has really worked,
+    // and closing the same reader twice is only counted once.
     private static BufferedReader open(Path file) throws IOException {
-        readersOpened.incrementAndGet();
-        return new BufferedReader(new FileReader(file.toFile())) {
+        BufferedReader reader = new BufferedReader(new FileReader(file.toFile())) {
+            private boolean closed;
+
             @Override
             public void close() throws IOException {
-                readersClosed.incrementAndGet();
+                if (closed) {
+                    return;
+                }
                 super.close();
+                closed = true;
+                readersClosed.incrementAndGet();
             }
         };
+        readersOpened.incrementAndGet();
+        return reader;
     }
 
     public static int readersOpened() {
