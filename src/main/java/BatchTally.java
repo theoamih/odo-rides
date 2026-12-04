@@ -1,5 +1,6 @@
 import java.io.*;
 import java.nio.file.*;
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -15,6 +16,13 @@ public class BatchTally {
     static final int FILES = 150;
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
+
+    // The whole settlement must finish within this time, or it fails and reports nothing.
+    // Default 1 minute, as in the original; -Dsettlement.timeout.ms=... overrides it for testing.
+    static final Duration SETTLEMENT_TIMEOUT =
+            Duration.ofMillis(Long.getLong("settlement.timeout.ms", Duration.ofMinutes(1).toMillis()));
+    // After cancelling, how long to wait for files already being read to stop.
+    static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
 
     // Shared tallies. These are final, so they are safe to share... right?
     final Map<String, Long> totals = new ConcurrentHashMap<>();   // pesewas earned per driver
@@ -99,16 +107,37 @@ public class BatchTally {
             // Submit every file first so they run in parallel, then collect each outcome.
             List<Future<?>> results = new ArrayList<>();
             for (Path f : files) results.add(pool.submit(() -> { processFile(f); return null; }));
-            for (Future<?> result : results) result.get(); // waits for that file; throws if it failed
+            long deadline = System.nanoTime() + SETTLEMENT_TIMEOUT.toNanos();
+            for (Future<?> result : results) {
+                // Waits for that file, but only until the shared deadline; throws if it failed.
+                result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            }
         } catch (ExecutionException e) {
             if (e.getCause() instanceof SettlementException failure) throw failure;
             throw new SettlementException("a worker failed unexpectedly: " + e.getCause(), e.getCause());
+        } catch (TimeoutException e) {
+            throw new SettlementException("settlement did not finish within the time limit ("
+                    + SETTLEMENT_TIMEOUT.toMillis() + " ms)", e);
         } finally {
-            pool.shutdownNow(); // on failure, stop the files still running; on success, nothing is left
+            stopPool(pool);
         }
         long grand = 0;
         for (long v : totals.values()) grand += v;
         return grand;
+    }
+
+    // Cancel anything still queued or running and wait briefly for it to stop.
+    // On success every file is already done, so this returns at once.
+    static void stopPool(ExecutorService pool) {
+        pool.shutdownNow(); // interrupts running files and drops queued ones; it does not wait
+        try {
+            if (!pool.awaitTermination(SHUTDOWN_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
+                System.err.println("warning: some trip files were still being read "
+                        + SHUTDOWN_GRACE.toSeconds() + " s after the settlement was stopped");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt(); // can't rethrow from here, so keep the interrupt visible to the caller
+        }
     }
 
     void runOnce() throws SettlementException, InterruptedException {
