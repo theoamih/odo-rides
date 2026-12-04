@@ -9,6 +9,7 @@ import com.odorides.tools.StressResult;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.TreeMap;
 
 // Odo Rides: daily driver settlement.
@@ -43,14 +44,17 @@ public class BatchTally {
 
         try {
             exitCode = switch (command) {
-                case "run" -> run();
+                case "run" -> run(args);
                 case "stress" -> stress(args);
-                case "generate" -> generate();
+                case "generate" -> generate(args);
                 default -> usageError("unknown command: " + command);
             };
         } catch (IllegalArgumentException e) {
-            // A bad number on the command line, or a bad -Dsettlement.timeout.ms
+            // A bad or extra argument, or a bad -Dsettlement.timeout.ms
             exitCode = usageError(e.getMessage());
+        } catch (SettlementException e) {
+            System.err.println("Settlement failed, no earnings reported: " + e.getMessage());
+            exitCode = 1;
         } catch (IOException e) {
             System.err.println("Could not use the data folder: " + e.getMessage());
             exitCode = 1;
@@ -63,17 +67,14 @@ public class BatchTally {
         System.exit(exitCode);
     }
 
-    private static int run() throws InterruptedException {
-        try {
-            printReport(coordinator().settle(DATA, RUN_THREADS));
-            return 0;
-        } catch (SettlementException e) {
-            System.err.println("Settlement failed, no earnings reported: " + e.getMessage());
-            return 1;
-        }
+    private static int run(String[] args) throws SettlementException, InterruptedException {
+        allowArguments(args, 0);
+        printReport(coordinator().settle(DATA, RUN_THREADS));
+        return 0;
     }
 
     private static int stress(String[] args) throws IOException, InterruptedException {
+        allowArguments(args, 2);
         int runs = positiveNumberArg(args, 1, "runs", DEFAULT_STRESS_RUNS);
         int threads = positiveNumberArg(args, 2, "threads", DEFAULT_STRESS_THREADS);
 
@@ -82,7 +83,8 @@ public class BatchTally {
         return result.passed() ? 0 : 1;
     }
 
-    private static int generate() throws IOException {
+    private static int generate(String[] args) throws IOException {
+        allowArguments(args, 0);
         printGenerated(DataGenerator.generate(DATA));
         return 0;
     }
@@ -94,9 +96,25 @@ public class BatchTally {
     }
 
     // One minute by default. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
+    // A value that isn't a number is an error, not a quiet fall back to one minute.
     private static SettlementCoordinator coordinator() {
-        long timeoutMs = Long.getLong("settlement.timeout.ms", SettlementCoordinator.DEFAULT_TIMEOUT.toMillis());
-        return new SettlementCoordinator(Duration.ofMillis(timeoutMs));
+        String value = System.getProperty("settlement.timeout.ms");
+        if (value == null) {
+            return new SettlementCoordinator(SettlementCoordinator.DEFAULT_TIMEOUT);
+        }
+        try {
+            return new SettlementCoordinator(Duration.ofMillis(Long.parseLong(value)));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("settlement.timeout.ms must be a whole number of milliseconds, not " + value);
+        }
+    }
+
+    // args[0] is the command itself, so a command that takes 2 arguments allows 3 in all.
+    private static void allowArguments(String[] args, int most) {
+        if (args.length > most + 1) {
+            throw new IllegalArgumentException("too many arguments for " + args[0] + ": "
+                    + String.join(" ", Arrays.copyOfRange(args, most + 1, args.length)));
+        }
     }
 
     private static int positiveNumberArg(String[] args, int position, String name, int fallback) {
