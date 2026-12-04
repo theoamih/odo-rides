@@ -16,7 +16,7 @@ public class BatchTally {
     static final Path DATA = Paths.get("data");
 
     // Shared tallies. These are final, so they are safe to share... right?
-    final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
+    final Map<String, Long> totals = new ConcurrentHashMap<>();   // pesewas earned per driver
     long poolFares = 0;                                   // pool fares collected, for the pool report
     final Set<String> warnings = ConcurrentHashMap.newKeySet();     // one settlement note per pool trip
 
@@ -46,9 +46,9 @@ public class BatchTally {
                 String type = p[2];
                 long value = Long.parseLong(p[3]);
                 if (type.equals("STANDARD")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 80 / 100);
+                    totals.merge(key, value * 80 / 100, Long::sum); // read, add and write in one atomic step
                 } else if (type.equals("POOL")) {
-                    totals.put(key, totals.getOrDefault(key, 0L) + value * 70 / 100);
+                    totals.merge(key, value * 70 / 100, Long::sum);
                     poolFares = poolFares + value;
                     addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
