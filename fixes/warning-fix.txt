@@ -1,0 +1,61 @@
+Evidence for fix 2: pool settlement notes stored in a concurrent set
+Date: 2026-12-04 13:03
+Code before this fix: commit c1bd765. Code after: working copy with the fix.
+
+===== Part 1: what the worker crashes were, before this fix =====
+A normal run prints each crash's error; the stress test only counts them.
+$ git show HEAD:src/main/java/BatchTally.java > target/before-fix2/BatchTally.java
+$ javac -d target/before-fix2/classes target/before-fix2/BatchTally.java
+$ for i in $(seq 1 10); do java -cp target/before-fix2/classes BatchTally run 2>&1 >/dev/null; done > target/before-fix2/errors.txt
+$ grep "Exception in thread" target/before-fix2/errors.txt | sed "s/.*\" //" | sort | uniq -c
+    504 java.util.ConcurrentModificationException
+$ grep "at BatchTally" target/before-fix2/errors.txt | sort | uniq -c
+    563 	at BatchTally.addWarning(BatchTally.java:63)
+    563 	at BatchTally.lambda$tally$0(BatchTally.java:72)
+    563 	at BatchTally.processFile(BatchTally.java:53)
+
+===== Part 2: stress test after this fix =====
+$ java -cp target/classes BatchTally stress 200 1
+--- 200 runs on 1 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 4
+run 0: grand 31714303 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 1: grand 31818695 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 2: grand 31716095 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 3: grand 31888201 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 4: grand 31860603 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 5: grand 31775267 (expected 31961066), pool fares 2910468 (expected 2916834), pool settlement notes 662 (expected 662)
+run 6: grand 31812553 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 7: grand 31855184 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 8: grand 31891850 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 9: grand 31543218 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+--- 200 runs on 4 threads: 200 wrong, 0 with a crashed worker, 0 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 16
+run 0: grand 31459710 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 1: grand 31760353 (expected 31961066), pool fares 2907295 (expected 2916834), pool settlement notes 662 (expected 662)
+run 2: grand 31495021 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 3: grand 31724804 (expected 31961066), pool fares 2914687 (expected 2916834), pool settlement notes 662 (expected 662)
+run 4: grand 31785795 (expected 31961066), pool fares 2909992 (expected 2916834), pool settlement notes 662 (expected 662)
+run 5: grand 31798494 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 6: grand 31902040 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 7: grand 31844682 (expected 31961066), pool fares 2914916 (expected 2916834), pool settlement notes 662 (expected 662)
+run 8: grand 31814912 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+run 9: grand 31887533 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662)
+--- 200 runs on 16 threads: 200 wrong, 0 with a crashed worker, 0 correct
+--- log readers opened: 30000, closed: 30000
+
+===== Part 3: normal runs after this fix (10 runs) =====
+$ for i in $(seq 1 10); do java -cp target/classes BatchTally run 2>&1 | grep -E "Exception in thread|Total paid"; done
+Total paid to drivers: 31095681
+Total paid to drivers: 31148230
+Total paid to drivers: 31437163
+Total paid to drivers: 31416834
+Total paid to drivers: 31508164
+Total paid to drivers: 31519872
+Total paid to drivers: 31417394
+Total paid to drivers: 31482139
+Total paid to drivers: 31072779
+Total paid to drivers: 31481705
