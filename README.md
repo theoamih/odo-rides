@@ -2,7 +2,7 @@
 
 Every evening this program reads the day's trip logs (150 files in `data/`) and works out what each driver earned. Drivers keep 80% of a standard fare and 70% of a pool fare. All amounts are in pesewas.
 
-The code I was given was right on one thread. On more threads it got the totals wrong almost every time, crashed partway through, and never closed the files it read. This repository is the fixed version, and the commit history shows each fix on its own.
+The code I was given was right on one thread. On more threads it got the totals wrong almost every time, crashed partway through, and never closed the files it read. This repository is the fixed version, and the commit history shows each fix on its own. [FINDINGS.md](FINDINGS.md) explains why each problem happened.
 
 ## Where to find things
 
@@ -10,6 +10,7 @@ The code I was given was right on one thread. On more threads it got the totals 
 |---|---|
 | What I saw before changing any code | [DIAGNOSIS.md](DIAGNOSIS.md) |
 | The raw stress output behind it | [evidence-before.txt](evidence-before.txt) |
+| Why each problem happened | [FINDINGS.md](FINDINGS.md) |
 | Evidence for each fix, before and after | [fixes/](fixes/) |
 | The improvement I added on top of the brief | [The stress test checks every driver](#the-improvement-the-stress-test-checks-every-driver) |
 | The code | [src/main/java](src/main/java) |
