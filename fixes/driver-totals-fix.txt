@@ -1,0 +1,59 @@
+Evidence for fix 3: driver earnings added with ConcurrentHashMap.merge
+Date: 2026-12-04 13:05
+Code before this fix: commit 6c39dac. Code after: working copy with the fix.
+
+===== Stress test after this fix =====
+$ java -cp target/classes BatchTally stress 200 1
+--- 200 runs on 1 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 2
+run 0: grand 31961066 (expected 31961066), pool fares 2914143 (expected 2916834), pool settlement notes 662 (expected 662)
+run 6: grand 31961066 (expected 31961066), pool fares 2915249 (expected 2916834), pool settlement notes 662 (expected 662)
+run 13: grand 31961066 (expected 31961066), pool fares 2911204 (expected 2916834), pool settlement notes 662 (expected 662)
+run 18: grand 31961066 (expected 31961066), pool fares 2910093 (expected 2916834), pool settlement notes 662 (expected 662)
+run 20: grand 31961066 (expected 31961066), pool fares 2910667 (expected 2916834), pool settlement notes 662 (expected 662)
+run 29: grand 31961066 (expected 31961066), pool fares 2911554 (expected 2916834), pool settlement notes 662 (expected 662)
+run 34: grand 31961066 (expected 31961066), pool fares 2910167 (expected 2916834), pool settlement notes 662 (expected 662)
+run 39: grand 31961066 (expected 31961066), pool fares 2910784 (expected 2916834), pool settlement notes 662 (expected 662)
+run 42: grand 31961066 (expected 31961066), pool fares 2914002 (expected 2916834), pool settlement notes 662 (expected 662)
+run 50: grand 31961066 (expected 31961066), pool fares 2909880 (expected 2916834), pool settlement notes 662 (expected 662)
+--- 200 runs on 2 threads: 27 wrong, 0 with a crashed worker, 173 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 4
+run 5: grand 31961066 (expected 31961066), pool fares 2910994 (expected 2916834), pool settlement notes 662 (expected 662)
+run 13: grand 31961066 (expected 31961066), pool fares 2914136 (expected 2916834), pool settlement notes 662 (expected 662)
+run 24: grand 31961066 (expected 31961066), pool fares 2907613 (expected 2916834), pool settlement notes 662 (expected 662)
+run 34: grand 31961066 (expected 31961066), pool fares 2912466 (expected 2916834), pool settlement notes 662 (expected 662)
+run 43: grand 31961066 (expected 31961066), pool fares 2915096 (expected 2916834), pool settlement notes 662 (expected 662)
+run 51: grand 31961066 (expected 31961066), pool fares 2913387 (expected 2916834), pool settlement notes 662 (expected 662)
+run 52: grand 31961066 (expected 31961066), pool fares 2911844 (expected 2916834), pool settlement notes 662 (expected 662)
+run 53: grand 31961066 (expected 31961066), pool fares 2909487 (expected 2916834), pool settlement notes 662 (expected 662)
+run 60: grand 31961066 (expected 31961066), pool fares 2913520 (expected 2916834), pool settlement notes 662 (expected 662)
+run 61: grand 31961066 (expected 31961066), pool fares 2911619 (expected 2916834), pool settlement notes 662 (expected 662)
+--- 200 runs on 4 threads: 44 wrong, 0 with a crashed worker, 156 correct
+--- log readers opened: 30000, closed: 30000
+
+===== Normal runs after this fix (10 runs, expected total 31961066) =====
+$ for i in $(seq 1 10); do java -cp target/classes BatchTally run 2>&1 | grep -E "Exception in thread|Total paid|Pool fares"; done
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2904403 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2905658 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2911923 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2911214 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2910989 (662 pool trips)
+Total paid to drivers: 31961066
