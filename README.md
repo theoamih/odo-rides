@@ -1,8 +1,8 @@
 # Odo Rides: daily driver settlement
 
-At the end of each day, this program reads the day's trip logs (150 files in `data/`) and works out what each driver earned so they can be paid. Drivers keep 80% of a standard fare and 70% of a pool fare. Every amount is in pesewas.
+Every evening this program reads the day's trip logs (150 files in `data/`) and works out what each driver earned. Drivers keep 80% of a standard fare and 70% of a pool fare. All amounts are in pesewas.
 
-The version I inherited worked fine with one thread, but with several threads it came up short almost every time, crashed partway through, and never closed the files it read. This repository is the fixed version, and the commit history shows how it got there, one fix at a time.
+The code I was given was right on one thread. On more threads it got the totals wrong almost every time, crashed partway through, and never closed the files it read. This repository is the fixed version, and the commit history shows each fix on its own.
 
 ## Where to find things
 
@@ -11,21 +11,19 @@ The version I inherited worked fine with one thread, but with several threads it
 | What I saw before changing any code | [DIAGNOSIS.md](DIAGNOSIS.md) |
 | The raw stress output behind it | [evidence-before.txt](evidence-before.txt) |
 | Evidence for each fix, before and after | [fixes/](fixes/) |
-| The improvement I added on top of the brief | [The stress test now checks every driver](#the-stress-test-now-checks-every-driver) |
+| The improvement I added on top of the brief | [The stress test checks every driver](#the-improvement-the-stress-test-checks-every-driver) |
 | The code | [src/main/java](src/main/java) |
 
 ## Running it
 
-You need JDK 21 or newer. The program itself uses no outside libraries. The tests use JUnit, which Maven downloads for you.
-
-Build it and run the tests with Maven:
+You need JDK 21 or newer. The program uses no outside libraries. The tests use JUnit, which Maven downloads for you.
 
 ```bash
-mvn -q compile
-mvn test
+mvn -q compile     # build
+mvn test           # run the tests
 ```
 
-Or with plain `javac`. The code is split across several files now, so give it all of them:
+Without Maven, give `javac` every source file:
 
 ```powershell
 # PowerShell
@@ -42,47 +40,48 @@ Then:
 ```bash
 java -cp target/classes BatchTally run              # settle the day and print each driver's earnings
 java -cp target/classes BatchTally stress           # settle it 200 times on 16 threads and check every result
-java -cp target/classes BatchTally stress 500 8     # same, with your own number of runs and threads
-java -cp target/classes BatchTally generate         # rebuild data/ and the expected answers (same seed, same data)
+java -cp target/classes BatchTally stress 500 8     # the same, with your own number of runs and threads
+java -cp target/classes BatchTally generate         # rebuild data/ and the expected answers (same data every time)
 ```
 
-## What was wrong, and what fixed it
+## What was wrong and how I fixed it
 
-Each fix went in on its own, with the stress test run before and after. The evidence files hold the exact commands and their unedited output.
+Each fix went in on its own, with the stress test run before and after. The evidence files hold the exact commands and their output, unedited.
 
 | # | What was wrong | What it did to the money | The fix | Evidence |
 |---|---|---|---|---|
-| 1 | Log files were opened and never closed | Nothing directly, but open files pile up until new ones can't be opened | `try`-with-resources closes each reader, even when a thread fails | [resource-fix.txt](fixes/resource-fix.txt) |
-| 2 | Pool notes lived in an `ArrayList`; one thread looped through it while others added to it | Threads crashed partway through a file, and those trips went missing from the total | A concurrent set, which refuses duplicates on its own | [warning-fix.txt](fixes/warning-fix.txt) |
-| 3 | Driver totals were updated with a separate get and put on a shared `HashMap` | Two threads could read the same total, and one trip's earnings got overwritten | `ConcurrentHashMap.merge`, which does the read and the write in one step | [driver-totals-fix.txt](fixes/driver-totals-fix.txt) |
-| 4 | Pool fares were a plain `long` updated from many threads | Same lost-update problem, for pool fares | `AtomicLong.addAndGet` | [pool-fares-fix.txt](fixes/pool-fares-fix.txt) |
-| 5 | A failed file was printed and skipped, and the coordinator never heard about dead workers | A partial total was reported as if the day had settled | Each file returns a `Future`; any failure stops the whole settlement | [failure-handling-fix.txt](fixes/failure-handling-fix.txt) |
-| 6 | The one-minute wait was there, but nobody checked whether it ran out | It could add up a half-finished job | The deadline is enforced and the thread pool is stopped properly | [executor-timeout-fix.txt](fixes/executor-timeout-fix.txt) |
-| 7 | A trip type the code didn't know was silently left out | A delivery trip would simply vanish from the totals | Unknown types stop the settlement with the file and line | [trip-types-refactor.txt](fixes/trip-types-refactor.txt) |
+| 1 | Log files were opened and never closed | Nothing directly, but open files pile up until no more can be opened | `try`-with-resources closes each reader, even when a thread fails | [resource-fix.txt](fixes/resource-fix.txt) |
+| 2 | Pool notes were kept in an `ArrayList`; one thread looped through it while others added to it | Threads crashed partway through a file, and those trips went missing from the total | A concurrent set | [warning-fix.txt](fixes/warning-fix.txt) |
+| 3 | Driver totals were updated with a separate get and put on a shared `HashMap` | Two threads could read the same total, and one trip's earnings got lost | `ConcurrentHashMap.merge`, which reads and writes in one step | [driver-totals-fix.txt](fixes/driver-totals-fix.txt) |
+| 4 | Pool fares were a plain `long` updated from many threads | The same lost-update problem, for pool fares | `AtomicLong.addAndGet` | [pool-fares-fix.txt](fixes/pool-fares-fix.txt) |
+| 5 | A file that failed was printed and skipped, and nobody heard when a worker died | A partial total was reported as if the whole day had settled | Each file returns a `Future`, and any failure stops the settlement | [failure-handling-fix.txt](fixes/failure-handling-fix.txt) |
+| 6 | The program waited up to a minute but never checked whether the minute ran out | It could add up a half-finished job | The time limit is enforced and the thread pool is shut down properly | [executor-timeout-fix.txt](fixes/executor-timeout-fix.txt) |
+| 7 | A trip type the code didn't know was quietly left out | A delivery trip would vanish from the totals | An unknown type stops the settlement and names the file and line | [trip-types-refactor.txt](fixes/trip-types-refactor.txt) |
 
-## The stress test now checks every driver
+Fixes 2, 3 and 4 made the shared totals safe for many threads. Later I removed the sharing completely: each file now gets its own result, and the results are added up at the end. That's why those concurrent types are no longer in the code. The evidence files show each fix as it was at the time.
 
-This is the one thing I added beyond the brief.
+## The improvement: the stress test checks every driver
 
-The original stress test only checked three numbers for the whole day: the grand total, the pool fares, and how many pool notes there were. If a trip was paid to the wrong driver, all three would still be right, so the test passed while one driver got too little and another too much. For a payroll job, that's the mistake that actually reaches people.
+The original stress test checked only three numbers for the whole day: the grand total, the pool fares, and how many pool notes there were. If a trip was paid to the wrong driver, all three still matched and the test passed, even though one driver was underpaid and another overpaid.
 
-Now `generate` also writes `data/EXPECTED_BY_DRIVER.txt`, with what each driver should get. Like the other expected answers, it's worked out separately from the settlement code. The stress test compares every driver on every run. When any driver is off, the run counts as wrong, and the output names them:
+Now `generate` also saves what each driver should get, in `data/EXPECTED_BY_DRIVER.txt`. The stress test compares every driver on every run and names anyone who is off:
 
 ```
 run 0: grand 31961066 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662), wrong drivers: DRIVER_03 got 2675931 (expected 2679341), DRIVER_07 got 2760551 (expected 2757141)
 ```
 
-That line comes from a copy of the data where one standard trip was moved from DRIVER_03 to DRIVER_07. The test from before this change called that run correct. [per-driver-check.txt](fixes/per-driver-check.txt) has both runs.
+That line comes from a copy of the data where one standard trip was moved from DRIVER_03 to DRIVER_07. The old stress test called that run correct. Both runs are in [per-driver-check.txt](fixes/per-driver-check.txt).
 
-Pool notes are now checked the same way. `generate` also writes every expected note to `data/EXPECTED_POOL_NOTES.txt`, and a run counts as wrong if any note is missing or wasn't expected, even when the count is right.
+Two smaller checks came with it:
 
-`stress` now exits with code 1 when any run is wrong or a log reader was left open, so a script can tell a failed stress test from a passed one.
+- Pool notes are compared one by one against `data/EXPECTED_POOL_NOTES.txt`, not just counted.
+- `stress` exits with code 1 if any run is wrong or a log reader was left open.
 
-The trip logs and `EXPECTED.txt` didn't change, so the before evidence still compares line for line. The only new summary line is `--- runs where a driver's own total was wrong: N`.
+The trip logs and `EXPECTED.txt` haven't changed, so the before evidence still lines up with today's output.
 
 ## How the code is laid out
 
-The code is grouped by feature, so everything about one thing lives in one place:
+The code is grouped by feature:
 
 ```
 src/main/java/
@@ -94,9 +93,9 @@ src/main/java/
     TripLogs.java                       finds the files, reads them, turns lines into trips
   com/odorides/settlement/            working out the money
     Settlement.java                     a finished result, plus the pay rules
-    SettlementCoordinator.java          runs the files in parallel and adds up the results
-    SettlementException.java            "this day couldn't be settled"
-    WorkerCrashedException.java         "a worker hit a bug", as opposed to a bad file or running out of time
+    SettlementCoordinator.java          settles the files in parallel and adds up the results
+    SettlementException.java            the day couldn't be settled
+    WorkerCrashedException.java         a worker hit a bug, as opposed to a bad file or running out of time
   com/odorides/tools/                 things for checking the program
     StressHarness.java                  settles the day many times and checks each result
     StressResult.java                   what a stress test found
@@ -108,6 +107,6 @@ src/test/java/                        JUnit tests, in the same packages as the c
 
 ## How a settlement runs
 
-A normal run uses 8 worker threads to get through the 150 log files. Each worker takes a file, reads it, works out what each driver earned from just that file, and hands the answer back before taking the next one. Workers never touch each other's numbers, so they can't get in each other's way.
+A normal run uses 8 worker threads for the 150 files. Each worker takes a file, works out what each driver earned from that file alone, hands the result back, and takes the next file. Workers never share numbers, so they can't get in each other's way.
 
-The main thread waits for the answers and adds them up one at a time. If any file fails, or the minute runs out, nothing is added up and nothing is printed except the error. A folder with no logs in it is an error too, not a day where nobody drove. You get the full day or nothing.
+The main thread adds the results together. If any file fails, if the minute runs out, or if there are no logs at all, nothing is printed except the error. You get the whole day or nothing.
