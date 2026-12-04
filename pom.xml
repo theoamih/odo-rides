@@ -7,9 +7,36 @@
     <artifactId>odo-rides</artifactId>
     <version>1.0.0</version>
     <packaging>jar</packaging>
+
     <properties>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
     </properties>
-    <build><finalName>odo-rides</finalName></build>
+
+    <dependencies>
+        <!-- Only for the tests in src/test/java. The program itself has no outside libraries. -->
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.13.4</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>odo-rides</finalName>
+        <plugins>
+            <!-- Pinned, so every machine builds and tests with the same plugin versions. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.15.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.2.5</version>
+            </plugin>
+        </plugins>
+    </build>
 </project>
