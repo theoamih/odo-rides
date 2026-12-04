@@ -18,7 +18,7 @@ public class BatchTally {
     // Shared tallies. These are final, so they are safe to share... right?
     final Map<String, Long> totals = new HashMap<>();   // pesewas earned per driver
     long poolFares = 0;                                   // pool fares collected, for the pool report
-    final List<String> warnings = new ArrayList<>();     // one settlement note per pool trip
+    final Set<String> warnings = ConcurrentHashMap.newKeySet();     // one settlement note per pool trip
 
     // Counts every log reader opened and closed. The stress mode reports them.
     static final AtomicInteger READERS_OPENED = new AtomicInteger();
@@ -59,11 +59,7 @@ public class BatchTally {
     }
 
     void addWarning(String msg) {
-        boolean seen = false;
-        for (String w : warnings) {
-            if (w.equals(msg)) { seen = true; break; }
-        }
-        if (!seen) warnings.add(msg);
+        warnings.add(msg); // the set ignores duplicates, and checks and adds in one thread-safe step
     }
 
     long tally(int threads) throws Exception {
