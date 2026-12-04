@@ -5,11 +5,14 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.TreeMap;
 
 /**
- * Makes a day of sample trip logs, plus EXPECTED.txt with the answers the stress test checks.
+ * Makes a day of sample trip logs, plus the answers the stress test checks against:
+ * EXPECTED.txt holds the day's totals, and EXPECTED_BY_DRIVER.txt holds what each driver should get.
  *
  * <p>The random seed is fixed, so it makes exactly the same data every time.
  */
@@ -33,6 +36,7 @@ public final class DataGenerator {
     private static final int WHOLE_PERCENT = 100;
 
     static final String EXPECTED_FILE = "EXPECTED.txt";
+    static final String EXPECTED_BY_DRIVER_FILE = "EXPECTED_BY_DRIVER.txt";
 
     private DataGenerator() {
     }
@@ -40,6 +44,7 @@ public final class DataGenerator {
     /** Replaces any trip logs in the folder with a fresh sample day. */
     public static void generate(Path folder) throws IOException {
         Files.createDirectories(folder);
+        
         try (DirectoryStream<Path> old = Files.newDirectoryStream(folder, "*.log")) {
             for (Path file : old) {
                 Files.delete(file);
@@ -49,29 +54,45 @@ public final class DataGenerator {
         long expectedEarnings = 0;
         long expectedPoolFares = 0;
         Set<String> expectedNotes = new HashSet<>();
+        Map<String, Long> expectedByDriver = new TreeMap<>(); // sorted, so the file reads in driver order
         for (int file = 0; file < FILES; file++) {
-            StringBuilder log = new StringBuilder();
-            int hour = file % HOURS + FIRST_HOUR;
-            for (int trip = 0; trip < TRIPS_PER_FILE; trip++) {
+           
+             StringBuilder log = new StringBuilder();
+             int hour = file % HOURS + FIRST_HOUR;
+            
+             for (int trip = 0; trip < TRIPS_PER_FILE; trip++) {
                 // Keep these random calls in this order, or the same seed gives different data.
                 String driver = String.format("DRIVER_%02d", random.nextInt(DRIVERS) + 1);
                 String tripId = String.format("T%03d-%02d", file + 1, trip + 1);
                 long fare = MIN_FARE + random.nextInt(FARE_SPREAD);
+                long share;
+             
                 if (random.nextInt(ONE_IN_N_IS_POOL) == 0) {
+                   
                     log.append(driver).append(',').append(tripId).append(",POOL,").append(fare).append('\n');
-                    expectedEarnings += fare * POOL_DRIVER_SHARE_PERCENT / WHOLE_PERCENT;
+                    share = fare * POOL_DRIVER_SHARE_PERCENT / WHOLE_PERCENT;
                     expectedPoolFares += fare;
                     expectedNotes.add("Pool trip " + tripId + " for " + driver + ": fare " + fare
                             + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
                 } else {
+                    
                     log.append(driver).append(',').append(tripId).append(",STANDARD,").append(fare).append('\n');
-                    expectedEarnings += fare * STANDARD_DRIVER_SHARE_PERCENT / WHOLE_PERCENT;
+                    share = fare * STANDARD_DRIVER_SHARE_PERCENT / WHOLE_PERCENT;
                 }
+                
+                expectedEarnings += share;
+                expectedByDriver.merge(driver, share, Long::sum);
             }
+            
             Files.writeString(folder.resolve(String.format("trips_%03d_h%02d.log", file + 1, hour)), log.toString());
         }
+        
         Files.writeString(folder.resolve(EXPECTED_FILE),
                 expectedEarnings + "," + expectedPoolFares + "," + expectedNotes.size() + "\n");
+        StringBuilder byDriver = new StringBuilder();
+        expectedByDriver.forEach((driver, amount) -> byDriver.append(driver).append(',').append(amount).append('\n'));
+        Files.writeString(folder.resolve(EXPECTED_BY_DRIVER_FILE), byDriver.toString());
+        
         System.out.println("Generated " + FILES + " files. Expected: grand total " + expectedEarnings
                 + ", pool fares " + expectedPoolFares + ", " + expectedNotes.size() + " pool settlement notes.");
     }

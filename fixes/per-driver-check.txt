@@ -1,0 +1,69 @@
+Evidence for the improvement: the stress test now checks every driver's own total
+Date: 2026-12-04 13:36
+Code before: commit 7d22a26. Code after: working copy.
+
+===== Part 1: compile every source file =====
+$ javac -d target/classes $(find src/main/java -name '*.java')
+compiled
+
+===== Part 2: generate makes the same data, plus each driver's expected total =====
+$ java -cp target/classes BatchTally generate
+Generated 150 files. Expected: grand total 31961066, pool fares 2916834, 662 pool settlement notes.
+$ git status --short data
+?? data/EXPECTED_BY_DRIVER.txt
+(only the new file shows up, so the 150 logs and EXPECTED.txt are byte for byte the same)
+$ cat data/EXPECTED_BY_DRIVER.txt
+DRIVER_01,2603875
+DRIVER_02,2803056
+DRIVER_03,2679341
+DRIVER_04,2558225
+DRIVER_05,2557303
+DRIVER_06,2698367
+DRIVER_07,2757141
+DRIVER_08,2688590
+DRIVER_09,2898213
+DRIVER_10,2478303
+DRIVER_11,2619945
+DRIVER_12,2618707
+
+===== Part 3: normal run output is unchanged, and agrees with the new file =====
+$ java -cp target/classes BatchTally run > target/improvement-run.txt; diff target/reference-run.txt target/improvement-run.txt && echo "identical to the reference"
+identical to the reference
+$ grep '^  DRIVER' target/improvement-run.txt | sed 's/^  //; s/: /,/' | diff - data/EXPECTED_BY_DRIVER.txt && echo "every driver matches"
+every driver matches
+
+===== Part 4: stress test on the real data =====
+$ java -cp target/classes BatchTally stress 200 1
+--- 200 runs on 1 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- runs where a driver's own total was wrong: 0
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 2
+--- 200 runs on 2 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- runs where a driver's own total was wrong: 0
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 4
+--- 200 runs on 4 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- runs where a driver's own total was wrong: 0
+--- log readers opened: 30000, closed: 30000
+
+===== Part 5: one trip paid to the wrong driver =====
+Setup: a copy of data/ in target/swapped-demo/data, with line 1 of trips_001_h06.log changed from
+DRIVER_03,T001-01,STANDARD,4263 to:
+DRIVER_07,T001-01,STANDARD,4263
+The grand total, pool fares and pool note count are all the same as before. Only who gets paid changed.
+
+Before (harness from commit 7d22a26):
+$ cd target/swapped-demo && java -cp ../old-classes BatchTally stress 3 2
+--- 3 runs on 2 threads: 0 wrong, 0 with a crashed worker, 3 correct
+--- log readers opened: 450, closed: 450
+
+After:
+$ cd target/swapped-demo && java -cp ../classes BatchTally stress 3 2
+run 0: grand 31961066 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662), wrong drivers: DRIVER_03 got 2675931 (expected 2679341), DRIVER_07 got 2760551 (expected 2757141)
+run 1: grand 31961066 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662), wrong drivers: DRIVER_03 got 2675931 (expected 2679341), DRIVER_07 got 2760551 (expected 2757141)
+run 2: grand 31961066 (expected 31961066), pool fares 2916834 (expected 2916834), pool settlement notes 662 (expected 662), wrong drivers: DRIVER_03 got 2675931 (expected 2679341), DRIVER_07 got 2760551 (expected 2757141)
+--- 3 runs on 2 threads: 3 wrong, 0 with a crashed worker, 0 correct
+--- runs where a driver's own total was wrong: 3
+--- log readers opened: 450, closed: 450
