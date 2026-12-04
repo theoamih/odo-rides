@@ -31,21 +31,44 @@ public class BatchTally {
             case "generate" -> generate();
             case "stress" -> stress(args.length > 1 ? Integer.parseInt(args[1]) : 200,
                                     args.length > 2 ? Integer.parseInt(args[2]) : 16);
-            default -> new BatchTally().runOnce();
+            default -> {
+                try {
+                    new BatchTally().runOnce();
+                } catch (SettlementException ex) {
+                    System.err.println("Settlement failed, no earnings reported: " + ex.getMessage());
+                    System.exit(1);
+                }
+            }
         }
     }
 
+    // Thrown when the day's settlement cannot be completed, so no partial result is reported.
+    static class SettlementException extends Exception {
+        SettlementException(String message) { super(message); }
+        SettlementException(String message, Throwable cause) { super(message, cause); }
+    }
+
     // Read one log file and add its records to the shared tallies.
-    void processFile(Path f) {
-        try(BufferedReader r = openLog(f)) {
-            
+    // Any problem stops the settlement instead of skipping the file or the record.
+    void processFile(Path f) throws SettlementException {
+        try (BufferedReader r = openLog(f)) {
             String line;
+            int lineNumber = 0;
             while ((line = r.readLine()) != null) {
-                String[] p = line.split(",");
+                lineNumber++;
+                String[] p = line.split(",", -1);
+                if (p.length != 4) {
+                    throw new SettlementException(f + " line " + lineNumber + ": expected 4 fields but found " + p.length);
+                }
                 String key = p[0];
                 String id = p[1];
                 String type = p[2];
-                long value = Long.parseLong(p[3]);
+                long value;
+                try {
+                    value = Long.parseLong(p[3]);
+                } catch (NumberFormatException e) {
+                    throw new SettlementException(f + " line " + lineNumber + ": fare is not a whole number: " + p[3], e);
+                }
                 if (type.equals("STANDARD")) {
                     totals.merge(key, value * 80 / 100, Long::sum); // read, add and write in one atomic step
                 } else if (type.equals("POOL")) {
@@ -55,7 +78,7 @@ public class BatchTally {
                 }
             }
         } catch (IOException e) {
-            System.out.println("could not read " + f + ": " + e.getMessage());
+            throw new SettlementException("could not read " + f + ": " + e.getMessage(), e);
         }
     }
 
@@ -63,18 +86,32 @@ public class BatchTally {
         warnings.add(msg); // the set ignores duplicates, and checks and adds in one thread-safe step
     }
 
-    long tally(int threads) throws Exception {
+    long tally(int threads) throws SettlementException, InterruptedException {
         totals.clear(); poolFares.set(0); warnings.clear();
+        List<Path> files;
+        try {
+            files = listData();
+        } catch (IOException e) {
+            throw new SettlementException("could not list the trip logs in " + DATA + ": " + e.getMessage(), e);
+        }
         ExecutorService pool = Executors.newFixedThreadPool(threads);
-        for (Path f : listData()) pool.execute(() -> processFile(f));
-        pool.shutdown();
-        pool.awaitTermination(1, TimeUnit.MINUTES);
+        try {
+            // Submit every file first so they run in parallel, then collect each outcome.
+            List<Future<?>> results = new ArrayList<>();
+            for (Path f : files) results.add(pool.submit(() -> { processFile(f); return null; }));
+            for (Future<?> result : results) result.get(); // waits for that file; throws if it failed
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof SettlementException failure) throw failure;
+            throw new SettlementException("a worker failed unexpectedly: " + e.getCause(), e.getCause());
+        } finally {
+            pool.shutdownNow(); // on failure, stop the files still running; on success, nothing is left
+        }
         long grand = 0;
         for (long v : totals.values()) grand += v;
         return grand;
     }
 
-    void runOnce() throws Exception {
+    void runOnce() throws SettlementException, InterruptedException {
         long grand = tally(8);
         System.out.println("Earnings per driver (pesewas):");
         new TreeMap<>(totals).forEach((k, v) -> System.out.println("  " + k + ": " + v));
@@ -148,12 +185,23 @@ public class BatchTally {
         for (int i = 0; i < runs; i++) {
             int before = crashedWorkers.get();
             BatchTally job = new BatchTally();
-            long grand = job.tally(threads);
-            boolean crashed = crashedWorkers.get() > before;
-            boolean bad = grand != expGrand || job.poolFares.get() != expScalar || job.warnings.size() != expWarnings;
+            long grand = 0;
+            String failure = null;
+            try {
+                grand = job.tally(threads);
+            } catch (SettlementException ex) {
+                // A failed file now reaches the coordinator instead of the uncaught-exception
+                // handler, so count it here or the harness would hide it.
+                failure = ex.getMessage();
+            }
+            boolean failed = failure != null;
+            boolean crashed = failed || crashedWorkers.get() > before;
+            boolean bad = failed || grand != expGrand || job.poolFares.get() != expScalar || job.warnings.size() != expWarnings;
             if (crashed) crashedRuns++;
             if (bad) wrong++;
-            if ((crashed || bad) && shown++ < 10) {
+            if (failed && shown++ < 10) {
+                System.out.println("run " + i + ": settlement failed, a worker thread crashed: " + failure);
+            } else if ((crashed || bad) && shown++ < 10) {
                 System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
                         + job.poolFares.get() + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
                         + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
