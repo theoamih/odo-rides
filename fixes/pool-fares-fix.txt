@@ -1,0 +1,39 @@
+Evidence for fix 4: pool fares added with AtomicLong
+Date: 2026-12-04 13:07
+Code before this fix: commit 1431b16. Code after: working copy with the fix.
+
+===== Stress test after this fix =====
+$ java -cp target/classes BatchTally stress 200 1
+--- 200 runs on 1 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 2
+--- 200 runs on 2 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- log readers opened: 30000, closed: 30000
+
+$ java -cp target/classes BatchTally stress 200 4
+--- 200 runs on 4 threads: 0 wrong, 0 with a crashed worker, 200 correct
+--- log readers opened: 30000, closed: 30000
+
+===== Normal runs after this fix (10 runs, expected pool fares 2916834, total 31961066) =====
+$ for i in $(seq 1 10); do java -cp target/classes BatchTally run 2>&1 | grep -E "Exception in thread|Total paid|Pool fares"; done
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
+Pool fares collected: 2916834 (662 pool trips)
+Total paid to drivers: 31961066
