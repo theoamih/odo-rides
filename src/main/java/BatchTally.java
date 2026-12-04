@@ -1,37 +1,30 @@
-import com.odorides.trip.Trip;
-import com.odorides.trip.TripType;
+import com.odorides.settlement.Settlement;
+import com.odorides.settlement.SettlementCoordinator;
+import com.odorides.settlement.SettlementException;
 import com.odorides.triplog.TripLogs;
 
 import java.io.*;
 import java.nio.file.*;
 import java.time.Duration;
 import java.util.*;
-import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 // Odo Rides: daily driver settlement.
 // Reads the day's trip logs, split across many files, and totals what each driver
-// earned, in pesewas. On a standard ride the driver keeps 80% of the fare; on a pool
-// ride, where the fare is split between riders, the driver keeps 70%. It works most
-// days. Run "stress" to see the trouble the finance team keeps hitting.
+// earned, in pesewas. This class is just the command line: "run" settles the day and
+// prints the report, "stress" checks it many times over, "generate" makes sample data.
 public class BatchTally {
 
     static final int FILES = 150;
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
 
-    // If the whole settlement takes longer than this, we give up and report nothing.
-    // One minute, same as the original. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
-    static final Duration SETTLEMENT_TIMEOUT =
-            Duration.ofMillis(Long.getLong("settlement.timeout.ms", Duration.ofMinutes(1).toMillis()));
-    // Once we've cancelled, how long we give files that are mid-read to finish up.
-    static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
+    // How many files are settled at once in a normal run.
+    static final int RUN_THREADS = 8;
 
-    // Shared tallies. These are final, so they are safe to share... right?
-    final Map<String, Long> totals = new ConcurrentHashMap<>();   // pesewas earned per driver
-    final AtomicLong poolFares = new AtomicLong();        // pool fares collected, for the pool report
-    final Set<String> warnings = ConcurrentHashMap.newKeySet();     // one settlement note per pool trip
+    // One minute by default. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
+    static final Duration SETTLEMENT_TIMEOUT = Duration.ofMillis(
+            Long.getLong("settlement.timeout.ms", SettlementCoordinator.DEFAULT_TIMEOUT.toMillis()));
 
     public static void main(String[] args) throws Exception {
         String cmd = args.length > 0 ? args[0] : "run";
@@ -41,7 +34,7 @@ public class BatchTally {
                                     args.length > 2 ? Integer.parseInt(args[2]) : 16);
             default -> {
                 try {
-                    new BatchTally().runOnce();
+                    runOnce();
                 } catch (SettlementException ex) {
                     System.err.println("Settlement failed, no earnings reported: " + ex.getMessage());
                     System.exit(1);
@@ -50,105 +43,12 @@ public class BatchTally {
         }
     }
 
-    // Means the day couldn't be settled properly, so we report nothing rather than a partial total.
-    static class SettlementException extends Exception {
-        SettlementException(String message) { super(message); }
-        SettlementException(String message, Throwable cause) { super(message, cause); }
-    }
-
-    // Adds one log file's trips to the shared tallies.
-    // If anything in the file is wrong, we stop the whole settlement instead of skipping it.
-    void processFile(Path f) throws SettlementException {
-        List<Trip> trips;
-        try {
-            trips = TripLogs.read(f);
-        } catch (TripLogs.MalformedLineException e) {
-            throw new SettlementException(e.getMessage(), e);
-        } catch (IOException e) {
-            throw new SettlementException("could not read " + f + ": " + e.getMessage(), e);
-        }
-        for (Trip trip : trips) {
-            totals.merge(trip.driverId(), driverShare(trip), Long::sum); // merge does the read, add and write in one go, so no other thread can sneak in between
-            if (trip.type() == TripType.POOL) {
-                poolFares.addAndGet(trip.farePesewas()); // one atomic add, so two threads can't overwrite each other's fares
-                addWarning("Pool trip " + trip.tripId() + " for " + trip.driverId() + ": fare " + trip.farePesewas()
-                        + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
-            }
-        }
-    }
-
-    // How much of each fare the driver keeps.
-    static final int STANDARD_DRIVER_SHARE_PERCENT = 80;
-    static final int POOL_DRIVER_SHARE_PERCENT = 70;
-    private static final int WHOLE_PERCENT = 100;
-
-    // The driver's cut of one trip, in pesewas, rounded down per trip like the original.
-    // This is a switch expression on purpose: add DELIVERY to TripType and this won't
-    // compile until someone decides what delivery drivers keep.
-    static long driverShare(Trip trip) {
-        int percent = switch (trip.type()) {
-            case STANDARD -> STANDARD_DRIVER_SHARE_PERCENT;
-            case POOL -> POOL_DRIVER_SHARE_PERCENT;
-        };
-        return trip.farePesewas() * percent / WHOLE_PERCENT;
-    }
-
-    void addWarning(String msg) {
-        warnings.add(msg); // a set already ignores duplicates, and does the check-and-add safely in one step
-    }
-
-    long tally(int threads) throws SettlementException, InterruptedException {
-        totals.clear(); poolFares.set(0); warnings.clear();
-        List<Path> files;
-        try {
-            files = TripLogs.list(DATA);
-        } catch (IOException e) {
-            throw new SettlementException("could not list the trip logs in " + DATA + ": " + e.getMessage(), e);
-        }
-        ExecutorService pool = Executors.newFixedThreadPool(threads);
-        try {
-            // Hand out every file first so they all run in parallel, then go back and check each one.
-            List<Future<?>> results = new ArrayList<>();
-            for (Path f : files) results.add(pool.submit(() -> { processFile(f); return null; }));
-            long deadline = System.nanoTime() + SETTLEMENT_TIMEOUT.toNanos();
-            for (Future<?> result : results) {
-                // Wait for this file, but never past the deadline. If the file failed, this throws.
-                result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
-            }
-        } catch (ExecutionException e) {
-            if (e.getCause() instanceof SettlementException failure) throw failure;
-            throw new SettlementException("a worker failed unexpectedly: " + e.getCause(), e.getCause());
-        } catch (TimeoutException e) {
-            throw new SettlementException("settlement did not finish within the time limit ("
-                    + SETTLEMENT_TIMEOUT.toMillis() + " ms)", e);
-        } finally {
-            stopPool(pool);
-        }
-        long grand = 0;
-        for (long v : totals.values()) grand += v;
-        return grand;
-    }
-
-    // Cancels whatever is still queued or running, then waits a little for it to stop.
-    // When everything succeeded there's nothing left, so this returns straight away.
-    static void stopPool(ExecutorService pool) {
-        pool.shutdownNow(); // stops queued files and interrupts running ones, but doesn't wait for them
-        try {
-            if (!pool.awaitTermination(SHUTDOWN_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
-                System.err.println("warning: some trip files were still being read "
-                        + SHUTDOWN_GRACE.toSeconds() + " s after the settlement was stopped");
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); // we can't rethrow here, so put the interrupt flag back for whoever called us
-        }
-    }
-
-    void runOnce() throws SettlementException, InterruptedException {
-        long grand = tally(8);
+    static void runOnce() throws SettlementException, InterruptedException {
+        Settlement day = new SettlementCoordinator(SETTLEMENT_TIMEOUT).settle(DATA, RUN_THREADS);
         System.out.println("Earnings per driver (pesewas):");
-        new TreeMap<>(totals).forEach((k, v) -> System.out.println("  " + k + ": " + v));
-        System.out.println("Pool fares collected: " + poolFares.get() + " (" + warnings.size() + " pool trips)");
-        System.out.println("Total paid to drivers: " + grand);
+        new TreeMap<>(day.earningsByDriver()).forEach((k, v) -> System.out.println("  " + k + ": " + v));
+        System.out.println("Pool fares collected: " + day.poolFares() + " (" + day.poolNotes().size() + " pool trips)");
+        System.out.println("Total paid to drivers: " + day.totalEarnings());
     }
 
     // ---------------------------------------------------------------- generate
@@ -193,14 +93,14 @@ public class BatchTally {
         AtomicInteger crashedWorkers = new AtomicInteger();
         Thread.setDefaultUncaughtExceptionHandler((t, ex) -> crashedWorkers.incrementAndGet());
         TripLogs.resetReaderCounts();
+        SettlementCoordinator coordinator = new SettlementCoordinator(SETTLEMENT_TIMEOUT);
         int wrong = 0, crashedRuns = 0, shown = 0;
         for (int i = 0; i < runs; i++) {
             int before = crashedWorkers.get();
-            BatchTally job = new BatchTally();
-            long grand = 0;
+            Settlement day = null;
             String failure = null;
             try {
-                grand = job.tally(threads);
+                day = coordinator.settle(DATA, threads);
             } catch (SettlementException ex) {
                 // Failures come back through the Future now, not the uncaught-exception handler,
                 // so we have to count them here or the harness would never see them.
@@ -208,14 +108,15 @@ public class BatchTally {
             }
             boolean failed = failure != null;
             boolean crashed = failed || crashedWorkers.get() > before;
-            boolean bad = failed || grand != expGrand || job.poolFares.get() != expScalar || job.warnings.size() != expWarnings;
+            boolean bad = failed || day.totalEarnings() != expGrand || day.poolFares() != expScalar
+                    || day.poolNotes().size() != expWarnings;
             if (crashed) crashedRuns++;
             if (bad) wrong++;
             if (failed && shown++ < 10) {
                 System.out.println("run " + i + ": settlement failed, a worker thread crashed: " + failure);
             } else if ((crashed || bad) && shown++ < 10) {
-                System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
-                        + job.poolFares.get() + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
+                System.out.println("run " + i + ": grand " + day.totalEarnings() + " (expected " + expGrand + "), pool fares "
+                        + day.poolFares() + " (expected " + expScalar + "), pool settlement notes " + day.poolNotes().size()
                         + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
             }
         }
