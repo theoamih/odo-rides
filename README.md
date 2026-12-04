@@ -16,12 +16,13 @@ The version I inherited worked fine with one thread, but with several threads it
 
 ## Running it
 
-You need JDK 21 or newer. There are no outside libraries.
+You need JDK 21 or newer. The program itself uses no outside libraries. The tests use JUnit, which Maven downloads for you.
 
-Build it with Maven:
+Build it and run the tests with Maven:
 
 ```bash
 mvn -q compile
+mvn test
 ```
 
 Or with plain `javac`. The code is split across several files now, so give it all of them:
@@ -59,8 +60,6 @@ Each fix went in on its own, with the stress test run before and after. The evid
 | 6 | The one-minute wait was there, but nobody checked whether it ran out | It could add up a half-finished job | The deadline is enforced and the thread pool is stopped properly | [executor-timeout-fix.txt](fixes/executor-timeout-fix.txt) |
 | 7 | A trip type the code didn't know was silently left out | A delivery trip would simply vanish from the totals | Unknown types stop the settlement with the file and line | [trip-types-refactor.txt](fixes/trip-types-refactor.txt) |
 
-One thing surprised me. The stress test made crashes look fairly rare, about 1 job in 7, but the crashes bunched up in the first few jobs of each test, while Java was still warming up. A real daily run is always a cold start. Before fix 2, ten normal runs crashed more than 500 times between them, every crash from the same line. Part 1 of [warning-fix.txt](fixes/warning-fix.txt) shows this.
-
 ## The stress test now checks every driver
 
 This is the one thing I added beyond the brief.
@@ -75,7 +74,11 @@ run 0: grand 31961066 (expected 31961066), pool fares 2916834 (expected 2916834)
 
 That line comes from a copy of the data where one standard trip was moved from DRIVER_03 to DRIVER_07. The test from before this change called that run correct. [per-driver-check.txt](fixes/per-driver-check.txt) has both runs.
 
-The trip logs and `EXPECTED.txt` didn't change, so the before evidence still compares line for line. The only new output is one summary line, `--- runs where a driver's own total was wrong: N`.
+Pool notes are now checked the same way. `generate` also writes every expected note to `data/EXPECTED_POOL_NOTES.txt`, and a run counts as wrong if any note is missing or wasn't expected, even when the count is right.
+
+`stress` now exits with code 1 when any run is wrong or a log reader was left open, so a script can tell a failed stress test from a passed one.
+
+The trip logs and `EXPECTED.txt` didn't change, so the before evidence still compares line for line. The only new summary line is `--- runs where a driver's own total was wrong: N`.
 
 ## How the code is laid out
 
@@ -93,13 +96,18 @@ src/main/java/
     Settlement.java                     a finished result, plus the pay rules
     SettlementCoordinator.java          runs the files in parallel and adds up the results
     SettlementException.java            "this day couldn't be settled"
+    WorkerCrashedException.java         "a worker hit a bug", as opposed to a bad file or running out of time
   com/odorides/tools/                 things for checking the program
     StressHarness.java                  settles the day many times and checks each result
-    DataGenerator.java                  makes the sample data and the expected answers, overall and per driver
+    StressResult.java                   what a stress test found
+    DataGenerator.java                  makes the sample data and works out the right answers
+    ExpectedAnswers.java                saves and loads those right answers
+
+src/test/java/                        JUnit tests, in the same packages as the code they test
 ```
 
 ## How a settlement runs
 
 A normal run uses 8 worker threads to get through the 150 log files. Each worker takes a file, reads it, works out what each driver earned from just that file, and hands the answer back before taking the next one. Workers never touch each other's numbers, so they can't get in each other's way.
 
-The main thread waits for the answers and adds them up one at a time. If any file fails, or the minute runs out, nothing is added up and nothing is printed except the error. You get the full day or nothing.
+The main thread waits for the answers and adds them up one at a time. If any file fails, or the minute runs out, nothing is added up and nothing is printed except the error. A folder with no logs in it is an error too, not a day where nobody drove. You get the full day or nothing.
