@@ -3,6 +3,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 // Odo Rides: daily driver settlement.
 // Reads the day's trip logs, split across many files, and totals what each driver
@@ -17,7 +18,7 @@ public class BatchTally {
 
     // Shared tallies. These are final, so they are safe to share... right?
     final Map<String, Long> totals = new ConcurrentHashMap<>();   // pesewas earned per driver
-    long poolFares = 0;                                   // pool fares collected, for the pool report
+    final AtomicLong poolFares = new AtomicLong();        // pool fares collected, for the pool report
     final Set<String> warnings = ConcurrentHashMap.newKeySet();     // one settlement note per pool trip
 
     // Counts every log reader opened and closed. The stress mode reports them.
@@ -49,7 +50,7 @@ public class BatchTally {
                     totals.merge(key, value * 80 / 100, Long::sum); // read, add and write in one atomic step
                 } else if (type.equals("POOL")) {
                     totals.merge(key, value * 70 / 100, Long::sum);
-                    poolFares = poolFares + value;
+                    poolFares.addAndGet(value); // atomic add, so no other thread's fare is overwritten
                     addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
                 }
             }
@@ -63,7 +64,7 @@ public class BatchTally {
     }
 
     long tally(int threads) throws Exception {
-        totals.clear(); poolFares = 0; warnings.clear();
+        totals.clear(); poolFares.set(0); warnings.clear();
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         for (Path f : listData()) pool.execute(() -> processFile(f));
         pool.shutdown();
@@ -77,7 +78,7 @@ public class BatchTally {
         long grand = tally(8);
         System.out.println("Earnings per driver (pesewas):");
         new TreeMap<>(totals).forEach((k, v) -> System.out.println("  " + k + ": " + v));
-        System.out.println("Pool fares collected: " + poolFares + " (" + warnings.size() + " pool trips)");
+        System.out.println("Pool fares collected: " + poolFares.get() + " (" + warnings.size() + " pool trips)");
         System.out.println("Total paid to drivers: " + grand);
     }
 
@@ -149,12 +150,12 @@ public class BatchTally {
             BatchTally job = new BatchTally();
             long grand = job.tally(threads);
             boolean crashed = crashedWorkers.get() > before;
-            boolean bad = grand != expGrand || job.poolFares != expScalar || job.warnings.size() != expWarnings;
+            boolean bad = grand != expGrand || job.poolFares.get() != expScalar || job.warnings.size() != expWarnings;
             if (crashed) crashedRuns++;
             if (bad) wrong++;
             if ((crashed || bad) && shown++ < 10) {
                 System.out.println("run " + i + ": grand " + grand + " (expected " + expGrand + "), pool fares "
-                        + job.poolFares + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
+                        + job.poolFares.get() + " (expected " + expScalar + "), pool settlement notes " + job.warnings.size()
                         + " (expected " + expWarnings + ")" + (crashed ? ", a worker thread crashed" : ""));
             }
         }
