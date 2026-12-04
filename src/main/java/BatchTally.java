@@ -1,3 +1,6 @@
+import com.odorides.trip.Trip;
+import com.odorides.trip.TripType;
+
 import java.io.*;
 import java.nio.file.*;
 import java.time.Duration;
@@ -17,11 +20,11 @@ public class BatchTally {
     static final int RECORDS_PER_FILE = 60;
     static final Path DATA = Paths.get("data");
 
-    // The whole settlement must finish within this time, or it fails and reports nothing.
-    // Default 1 minute, as in the original; -Dsettlement.timeout.ms=... overrides it for testing.
+    // If the whole settlement takes longer than this, we give up and report nothing.
+    // One minute, same as the original. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
     static final Duration SETTLEMENT_TIMEOUT =
             Duration.ofMillis(Long.getLong("settlement.timeout.ms", Duration.ofMinutes(1).toMillis()));
-    // After cancelling, how long to wait for files already being read to stop.
+    // Once we've cancelled, how long we give files that are mid-read to finish up.
     static final Duration SHUTDOWN_GRACE = Duration.ofSeconds(5);
 
     // Shared tallies. These are final, so they are safe to share... right?
@@ -50,14 +53,14 @@ public class BatchTally {
         }
     }
 
-    // Thrown when the day's settlement cannot be completed, so no partial result is reported.
+    // Means the day couldn't be settled properly, so we report nothing rather than a partial total.
     static class SettlementException extends Exception {
         SettlementException(String message) { super(message); }
         SettlementException(String message, Throwable cause) { super(message, cause); }
     }
 
-    // Read one log file and add its records to the shared tallies.
-    // Any problem stops the settlement instead of skipping the file or the record.
+    // Reads one log file and adds its trips to the shared tallies.
+    // If anything in the file is wrong, we stop the whole settlement instead of skipping it.
     void processFile(Path f) throws SettlementException {
         try (BufferedReader r = openLog(f)) {
             String line;
@@ -68,21 +71,25 @@ public class BatchTally {
                 if (p.length != 4) {
                     throw new SettlementException(f + " line " + lineNumber + ": expected 4 fields but found " + p.length);
                 }
-                String key = p[0];
-                String id = p[1];
-                String type = p[2];
-                long value;
+                long fare;
                 try {
-                    value = Long.parseLong(p[3]);
+                    fare = Long.parseLong(p[3]);
                 } catch (NumberFormatException e) {
                     throw new SettlementException(f + " line " + lineNumber + ": fare is not a whole number: " + p[3], e);
                 }
-                if (type.equals("STANDARD")) {
-                    totals.merge(key, value * 80 / 100, Long::sum); // read, add and write in one atomic step
-                } else if (type.equals("POOL")) {
-                    totals.merge(key, value * 70 / 100, Long::sum);
-                    poolFares.addAndGet(value); // atomic add, so no other thread's fare is overwritten
-                    addWarning("Pool trip " + id + " for " + key + ": fare " + value + ", driver share 70%");
+                TripType type;
+                try {
+                    type = TripType.valueOf(p[2]);
+                } catch (IllegalArgumentException e) {
+                    // Don't skip a type we don't know: that's how totals go quietly wrong.
+                    throw new SettlementException(f + " line " + lineNumber + ": unknown trip type: " + p[2], e);
+                }
+                Trip trip = new Trip(p[0], p[1], type, fare);
+                totals.merge(trip.driverId(), driverShare(trip), Long::sum); // merge does the read, add and write in one go, so no other thread can sneak in between
+                if (type == TripType.POOL) {
+                    poolFares.addAndGet(fare); // one atomic add, so two threads can't overwrite each other's fares
+                    addWarning("Pool trip " + trip.tripId() + " for " + trip.driverId() + ": fare " + fare
+                            + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
                 }
             }
         } catch (IOException e) {
@@ -90,8 +97,24 @@ public class BatchTally {
         }
     }
 
+    // How much of each fare the driver keeps.
+    static final int STANDARD_DRIVER_SHARE_PERCENT = 80;
+    static final int POOL_DRIVER_SHARE_PERCENT = 70;
+    private static final int WHOLE_PERCENT = 100;
+
+    // The driver's cut of one trip, in pesewas, rounded down per trip like the original.
+    // This is a switch expression on purpose: add DELIVERY to TripType and this won't
+    // compile until someone decides what delivery drivers keep.
+    static long driverShare(Trip trip) {
+        int percent = switch (trip.type()) {
+            case STANDARD -> STANDARD_DRIVER_SHARE_PERCENT;
+            case POOL -> POOL_DRIVER_SHARE_PERCENT;
+        };
+        return trip.farePesewas() * percent / WHOLE_PERCENT;
+    }
+
     void addWarning(String msg) {
-        warnings.add(msg); // the set ignores duplicates, and checks and adds in one thread-safe step
+        warnings.add(msg); // a set already ignores duplicates, and does the check-and-add safely in one step
     }
 
     long tally(int threads) throws SettlementException, InterruptedException {
@@ -104,12 +127,12 @@ public class BatchTally {
         }
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         try {
-            // Submit every file first so they run in parallel, then collect each outcome.
+            // Hand out every file first so they all run in parallel, then go back and check each one.
             List<Future<?>> results = new ArrayList<>();
             for (Path f : files) results.add(pool.submit(() -> { processFile(f); return null; }));
             long deadline = System.nanoTime() + SETTLEMENT_TIMEOUT.toNanos();
             for (Future<?> result : results) {
-                // Waits for that file, but only until the shared deadline; throws if it failed.
+                // Wait for this file, but never past the deadline. If the file failed, this throws.
                 result.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
             }
         } catch (ExecutionException e) {
@@ -126,17 +149,17 @@ public class BatchTally {
         return grand;
     }
 
-    // Cancel anything still queued or running and wait briefly for it to stop.
-    // On success every file is already done, so this returns at once.
+    // Cancels whatever is still queued or running, then waits a little for it to stop.
+    // When everything succeeded there's nothing left, so this returns straight away.
     static void stopPool(ExecutorService pool) {
-        pool.shutdownNow(); // interrupts running files and drops queued ones; it does not wait
+        pool.shutdownNow(); // stops queued files and interrupts running ones, but doesn't wait for them
         try {
             if (!pool.awaitTermination(SHUTDOWN_GRACE.toMillis(), TimeUnit.MILLISECONDS)) {
                 System.err.println("warning: some trip files were still being read "
                         + SHUTDOWN_GRACE.toSeconds() + " s after the settlement was stopped");
             }
         } catch (InterruptedException e) {
-            Thread.currentThread().interrupt(); // can't rethrow from here, so keep the interrupt visible to the caller
+            Thread.currentThread().interrupt(); // we can't rethrow here, so put the interrupt flag back for whoever called us
         }
     }
 
@@ -219,8 +242,8 @@ public class BatchTally {
             try {
                 grand = job.tally(threads);
             } catch (SettlementException ex) {
-                // A failed file now reaches the coordinator instead of the uncaught-exception
-                // handler, so count it here or the harness would hide it.
+                // Failures come back through the Future now, not the uncaught-exception handler,
+                // so we have to count them here or the harness would never see them.
                 failure = ex.getMessage();
             }
             boolean failed = failure != null;
