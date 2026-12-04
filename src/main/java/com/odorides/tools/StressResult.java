@@ -15,4 +15,9 @@ public record StressResult(int runs, int threads, int crashed, int wrongDriver, 
     public int correct() {
         return runs - wrong();
     }
+
+    /** Every run was right and every log reader that was opened got closed. */
+    public boolean passed() {
+        return problems.isEmpty() && readersOpened == readersClosed;
+    }
 }

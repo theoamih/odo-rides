@@ -6,6 +6,7 @@ import com.odorides.tools.ExpectedAnswers;
 import com.odorides.tools.StressHarness;
 import com.odorides.tools.StressResult;
 
+import java.io.IOException;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.TreeMap;
@@ -17,6 +18,9 @@ import java.util.TreeMap;
 //   generate  make the sample data and its expected answers
 // It stays in the default package so the original commands (java -cp target/classes BatchTally ...)
 // still work unchanged.
+//
+// Exit codes: 0 when everything worked, 1 when the job failed (or a stress check failed),
+// 2 when the command itself was wrong.
 public class BatchTally {
 
     private static final Path DATA = Path.of("data");
@@ -31,33 +35,83 @@ public class BatchTally {
     // A stress test can have hundreds of bad runs. Printing the first few in full is enough.
     private static final int BAD_RUNS_SHOWN = 10;
 
-    // One minute by default. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
-    private static final Duration SETTLEMENT_TIMEOUT = Duration.ofMillis(
-            Long.getLong("settlement.timeout.ms", SettlementCoordinator.DEFAULT_TIMEOUT.toMillis()));
+    private static final String USAGE = "Usage: java -cp target/classes BatchTally [run | stress [runs] [threads] | generate]";
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
         String command = args.length > 0 ? args[0] : "run";
-        SettlementCoordinator coordinator = new SettlementCoordinator(SETTLEMENT_TIMEOUT);
+        int exitCode;
 
-        switch (command) {
-            case "generate" -> printGenerated(DataGenerator.generate(DATA));
-            case "stress" -> printStressResult(StressHarness.run(DATA,
-                    numberArg(args, 1, DEFAULT_STRESS_RUNS),
-                    numberArg(args, 2, DEFAULT_STRESS_THREADS),
-                    coordinator));
-            default -> {
-                try {
-                    printReport(coordinator.settle(DATA, RUN_THREADS));
-                } catch (SettlementException e) {
-                    System.err.println("Settlement failed, no earnings reported: " + e.getMessage());
-                    System.exit(1);
-                }
-            }
+        try {
+            exitCode = switch (command) {
+                case "run" -> run();
+                case "stress" -> stress(args);
+                case "generate" -> generate();
+                default -> usageError("unknown command: " + command);
+            };
+        } catch (IllegalArgumentException e) {
+            // A bad number on the command line, or a bad -Dsettlement.timeout.ms
+            exitCode = usageError(e.getMessage());
+        } catch (IOException e) {
+            System.err.println("Could not use the data folder: " + e.getMessage());
+            exitCode = 1;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            System.err.println("Stopped before finishing.");
+            exitCode = 1;
+        }
+
+        System.exit(exitCode);
+    }
+
+    private static int run() throws InterruptedException {
+        try {
+            printReport(coordinator().settle(DATA, RUN_THREADS));
+            return 0;
+        } catch (SettlementException e) {
+            System.err.println("Settlement failed, no earnings reported: " + e.getMessage());
+            return 1;
         }
     }
 
-    private static int numberArg(String[] args, int position, int fallback) {
-        return args.length > position ? Integer.parseInt(args[position]) : fallback;
+    private static int stress(String[] args) throws IOException, InterruptedException {
+        int runs = positiveNumberArg(args, 1, "runs", DEFAULT_STRESS_RUNS);
+        int threads = positiveNumberArg(args, 2, "threads", DEFAULT_STRESS_THREADS);
+
+        StressResult result = StressHarness.run(DATA, runs, threads, coordinator());
+        printStressResult(result);
+        return result.passed() ? 0 : 1;
+    }
+
+    private static int generate() throws IOException {
+        printGenerated(DataGenerator.generate(DATA));
+        return 0;
+    }
+
+    private static int usageError(String problem) {
+        System.err.println(problem);
+        System.err.println(USAGE);
+        return 2;
+    }
+
+    // One minute by default. You can shorten it with -Dsettlement.timeout.ms=... to test the timeout.
+    private static SettlementCoordinator coordinator() {
+        long timeoutMs = Long.getLong("settlement.timeout.ms", SettlementCoordinator.DEFAULT_TIMEOUT.toMillis());
+        return new SettlementCoordinator(Duration.ofMillis(timeoutMs));
+    }
+
+    private static int positiveNumberArg(String[] args, int position, String name, int fallback) {
+        if (args.length <= position) {
+            return fallback;
+        }
+        try {
+            int value = Integer.parseInt(args[position]);
+            if (value > 0) {
+                return value;
+            }
+        } catch (NumberFormatException e) {
+            // falls through to the error below
+        }
+        throw new IllegalArgumentException(name + " must be a whole number above zero, not " + args[position]);
     }
 
     private static void printReport(Settlement day) {
@@ -70,7 +124,7 @@ public class BatchTally {
 
     private static void printGenerated(ExpectedAnswers expected) {
         System.out.println("Generated " + DataGenerator.FILES + " files. Expected: grand total " + expected.earnings()
-                + ", pool fares " + expected.poolFares() + ", " + expected.poolNotes() + " pool settlement notes.");
+                + ", pool fares " + expected.poolFares() + ", " + expected.poolNotes().size() + " pool settlement notes.");
     }
 
     // The lines match the original harness, so before-and-after evidence lines up.
