@@ -98,21 +98,8 @@ src/main/java/
     DataGenerator.java                  makes the sample data and the expected answers, overall and per driver
 ```
 
-This is how a settlement runs:
+## How a settlement runs
 
-1. `SettlementCoordinator` lists the log files and hands each one to a worker thread.
-2. Each worker reads its file with `TripLogs` and settles just that file into its own `Settlement`.
-3. Each worker hands its finished `Settlement` back through a `Future`.
-4. The coordinator adds them together, one at a time, on its own thread.
-5. If any file failed, or time ran out, there's no total at all, only the error.
+A normal run uses 8 worker threads to get through the 150 log files. Each worker takes a file, reads it, works out what each driver earned from just that file, and hands the answer back before taking the next one. Workers never touch each other's numbers, so they can't get in each other's way.
 
-## Adding deliveries
-
-Odo is about to add deliveries as a third kind of trip. Here's what happens when someone does:
-
-1. **Add `DELIVERY` to [TripType](src/main/java/com/odorides/trip/TripType.java).**
-2. **The build fails** in `Settlement.driverShare` with "the switch expression does not cover all possible input values", and it keeps failing until someone decides what share delivery drivers keep. Part 5 of [trip-types-refactor.txt](fixes/trip-types-refactor.txt) shows this happening.
-3. **Decide whether deliveries belong in the pool report.** They don't unless you say so, because the pool report only counts `POOL` trips.
-4. **Teach `DataGenerator` to make delivery trips** and their expected answers, so the stress test covers them too.
-
-Before step 1 is done, a delivery line in a log doesn't get quietly skipped. It stops the settlement with `unknown trip type: DELIVERY`, along with the file and line.
+The main thread waits for the answers and adds them up one at a time. If any file fails, or the minute runs out, nothing is added up and nothing is printed except the error. You get the full day or nothing.
