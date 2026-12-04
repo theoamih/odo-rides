@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -47,14 +48,27 @@ public record ExpectedAnswers(long earnings, long poolFares, Set<String> poolNot
 
     static ExpectedAnswers loadFrom(Path folder) throws IOException {
         // The note count in EXPECTED.txt isn't read: the notes file below has the notes themselves.
-        String[] totals = Files.readString(mustExist(folder.resolve(TOTALS_FILE))).trim().split(",");
+        Path totalsFile = mustExist(folder.resolve(TOTALS_FILE));
+        String[] totals = Files.readString(totalsFile).trim().split(",");
+        if (totals.length != 3) {
+            throw badLine(totalsFile, 1, "expected earnings,poolFares,poolNoteCount");
+        }
+        long earnings = wholeNumber(totals[0], totalsFile, 1);
+        long poolFares = wholeNumber(totals[1], totalsFile, 1);
 
+        Path byDriverFile = mustExist(folder.resolve(BY_DRIVER_FILE));
         Map<String, Long> byDriver = new TreeMap<>();
-        for (String line : Files.readAllLines(mustExist(folder.resolve(BY_DRIVER_FILE)))) {
-            if (!line.isBlank()) {
-                String[] parts = line.split(",");
-                byDriver.put(parts[0], Long.parseLong(parts[1]));
+        List<String> driverLines = Files.readAllLines(byDriverFile);
+        for (int i = 0; i < driverLines.size(); i++) {
+            String line = driverLines.get(i);
+            if (line.isBlank()) {
+                continue;
             }
+            String[] parts = line.split(",");
+            if (parts.length != 2) {
+                throw badLine(byDriverFile, i + 1, "expected DRIVER,amount but found " + line);
+            }
+            byDriver.put(parts[0], wholeNumber(parts[1], byDriverFile, i + 1));
         }
 
         Set<String> notes = new HashSet<>();
@@ -64,7 +78,19 @@ public record ExpectedAnswers(long earnings, long poolFares, Set<String> poolNot
             }
         }
 
-        return new ExpectedAnswers(Long.parseLong(totals[0]), Long.parseLong(totals[1]), notes, byDriver);
+        return new ExpectedAnswers(earnings, poolFares, notes, byDriver);
+    }
+
+    private static long wholeNumber(String text, Path file, int lineNumber) throws IOException {
+        try {
+            return Long.parseLong(text.trim());
+        } catch (NumberFormatException e) {
+            throw badLine(file, lineNumber, "not a whole number: " + text);
+        }
+    }
+
+    private static IOException badLine(Path file, int lineNumber, String problem) {
+        return new IOException(file + " line " + lineNumber + ": " + problem);
     }
 
     private static Path mustExist(Path file) throws IOException {

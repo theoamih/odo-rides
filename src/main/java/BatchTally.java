@@ -40,18 +40,33 @@ public class BatchTally {
 
     public static void main(String[] args) {
         String command = args.length > 0 ? args[0] : "run";
-        int exitCode;
 
+        // Read the command line first. Anything wrong here is a typing mistake, so show the usage.
+        int runs;
+        int threads;
+        SettlementCoordinator coordinator;
+        try {
+            allowArguments(args, switch (command) {
+                case "run", "generate" -> 0;
+                case "stress" -> 2;
+                default -> throw new IllegalArgumentException("unknown command: " + command);
+            });
+            runs = positiveNumberArg(args, 1, "runs", DEFAULT_STRESS_RUNS);
+            threads = positiveNumberArg(args, 2, "threads", DEFAULT_STRESS_THREADS);
+            coordinator = coordinator();
+        } catch (IllegalArgumentException e) {
+            System.exit(usageError(e.getMessage()));
+            return;
+        }
+
+        // Then do the work. Anything wrong from here on means the job failed.
+        int exitCode;
         try {
             exitCode = switch (command) {
-                case "run" -> run(args);
-                case "stress" -> stress(args);
-                case "generate" -> generate(args);
-                default -> usageError("unknown command: " + command);
+                case "run" -> run(coordinator);
+                case "stress" -> stress(runs, threads, coordinator);
+                default -> generate();
             };
-        } catch (IllegalArgumentException e) {
-            // A bad or extra argument, or a bad -Dsettlement.timeout.ms
-            exitCode = usageError(e.getMessage());
         } catch (SettlementException e) {
             System.err.println("Settlement failed, no earnings reported: " + e.getMessage());
             exitCode = 1;
@@ -67,24 +82,19 @@ public class BatchTally {
         System.exit(exitCode);
     }
 
-    private static int run(String[] args) throws SettlementException, InterruptedException {
-        allowArguments(args, 0);
-        printReport(coordinator().settle(DATA, RUN_THREADS));
+    private static int run(SettlementCoordinator coordinator) throws SettlementException, InterruptedException {
+        printReport(coordinator.settle(DATA, RUN_THREADS));
         return 0;
     }
 
-    private static int stress(String[] args) throws IOException, InterruptedException {
-        allowArguments(args, 2);
-        int runs = positiveNumberArg(args, 1, "runs", DEFAULT_STRESS_RUNS);
-        int threads = positiveNumberArg(args, 2, "threads", DEFAULT_STRESS_THREADS);
-
-        StressResult result = StressHarness.run(DATA, runs, threads, coordinator());
+    private static int stress(int runs, int threads, SettlementCoordinator coordinator)
+            throws IOException, InterruptedException {
+        StressResult result = StressHarness.run(DATA, runs, threads, coordinator);
         printStressResult(result);
         return result.passed() ? 0 : 1;
     }
 
-    private static int generate(String[] args) throws IOException {
-        allowArguments(args, 0);
+    private static int generate() throws IOException {
         printGenerated(DataGenerator.generate(DATA));
         return 0;
     }

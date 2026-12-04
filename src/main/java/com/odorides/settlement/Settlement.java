@@ -43,7 +43,7 @@ public record Settlement(Map<String, Long> earningsByDriver, long poolFares, Set
         for (Trip trip : trips) {
             earnings.merge(trip.driverId(), driverShare(trip), Math::addExact);
 
-            if (trip.type() == TripType.POOL) {
+            if (goesInPoolReport(trip.type())) {
                 poolFares = Math.addExact(poolFares, trip.farePesewas());
                 notes.add("Pool trip " + trip.tripId() + " for " + trip.driverId() + ": fare "
                         + trip.farePesewas() + ", driver share " + POOL_DRIVER_SHARE_PERCENT + "%");
@@ -87,5 +87,15 @@ public record Settlement(Map<String, Long> earningsByDriver, long poolFares, Set
             case POOL -> POOL_DRIVER_SHARE_PERCENT;
         };
         return Math.multiplyExact(trip.farePesewas(), percent) / WHOLE_PERCENT;
+    }
+
+    // Whether a trip's fare is added to the pool fares and gets a pool note.
+    // A switch rather than "type == POOL" for the same reason as above: a new trip type
+    // won't compile until someone decides whether it belongs in the pool report.
+    private static boolean goesInPoolReport(TripType type) {
+        return switch (type) {
+            case STANDARD -> false;
+            case POOL -> true;
+        };
     }
 }

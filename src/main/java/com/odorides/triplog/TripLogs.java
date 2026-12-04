@@ -6,6 +6,7 @@ import com.odorides.trip.TripType;
 import java.io.BufferedReader;
 import java.io.FileReader;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -109,7 +110,7 @@ public final class TripLogs {
     // Each count only goes up once the open or close has really worked,
     // and closing the same reader twice is only counted once.
     private static BufferedReader open(Path file) throws IOException {
-        BufferedReader reader = new BufferedReader(new FileReader(file.toFile())) {
+        BufferedReader reader = new BufferedReader(new FileReader(file.toFile(), StandardCharsets.UTF_8)) {
             private boolean closed;
 
             @Override

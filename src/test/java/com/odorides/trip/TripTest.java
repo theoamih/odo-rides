@@ -31,14 +31,19 @@ class TripTest {
 
     @Test
     void refusesBlankIds() {
-        assertThrows(IllegalArgumentException.class, () -> new Trip(" ", "T001-01", TripType.STANDARD, 100));
-        assertThrows(IllegalArgumentException.class, () -> new Trip("DRIVER_01", "", TripType.STANDARD, 100));
+        assertEquals("driver id is blank", assertThrows(IllegalArgumentException.class,
+                () -> new Trip(" ", "T001-01", TripType.STANDARD, 100)).getMessage());
+        assertEquals("trip id is blank", assertThrows(IllegalArgumentException.class,
+                () -> new Trip("DRIVER_01", "", TripType.STANDARD, 100)).getMessage());
     }
 
     @Test
     void refusesMissingValues() {
-        assertThrows(NullPointerException.class, () -> new Trip(null, "T001-01", TripType.STANDARD, 100));
-        assertThrows(NullPointerException.class, () -> new Trip("DRIVER_01", null, TripType.STANDARD, 100));
-        assertThrows(NullPointerException.class, () -> new Trip("DRIVER_01", "T001-01", null, 100));
+        assertEquals("driverId", assertThrows(NullPointerException.class,
+                () -> new Trip(null, "T001-01", TripType.STANDARD, 100)).getMessage());
+        assertEquals("tripId", assertThrows(NullPointerException.class,
+                () -> new Trip("DRIVER_01", null, TripType.STANDARD, 100)).getMessage());
+        assertEquals("type", assertThrows(NullPointerException.class,
+                () -> new Trip("DRIVER_01", "T001-01", null, 100)).getMessage());
     }
 }

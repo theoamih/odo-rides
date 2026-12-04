@@ -8,6 +8,10 @@ import java.util.List;
 public record StressResult(int runs, int threads, int crashed, int wrongDriver, List<String> problems,
                            int readersOpened, int readersClosed) {
 
+    public StressResult {
+        problems = List.copyOf(problems);
+    }
+
     public int wrong() {
         return problems.size();
     }

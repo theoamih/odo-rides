@@ -49,6 +49,17 @@ class SettlementCoordinatorTest {
     }
 
     @Test
+    void amountsTooBigToAddUpFailTheDayInsteadOfWrappingRound() throws Exception {
+        DataGenerator.generate(folder);
+        Path file = folder.resolve("trips_050_h10.log");
+        Files.writeString(file, "DRIVER_01,T050-61,STANDARD,9223372036854775000\n", StandardOpenOption.APPEND);
+
+        SettlementException e = assertThrows(SettlementException.class, () -> ONE_MINUTE.settle(folder, 4));
+
+        assertEquals(file + ": the amounts are too big to add up safely", e.getMessage());
+    }
+
+    @Test
     void aFolderWithNoLogsIsNotADayWithNoTrips() {
         SettlementException e = assertThrows(SettlementException.class, () -> ONE_MINUTE.settle(folder, 4));
 
